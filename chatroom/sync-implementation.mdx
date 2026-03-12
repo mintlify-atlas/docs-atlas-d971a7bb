@@ -1,0 +1,408 @@
+---
+title: "Single-Threaded Implementation"
+description: "Explore the synchronous, single-threaded server alternative"
+---
+
+## Overview
+
+The single-threaded implementation (sync_server.rs:1) demonstrates a simpler approach to building a chat server without async/await or threading. It uses non-blocking I/O and polling to handle multiple clients in a single thread.
+
+<Note>
+  This implementation was created as an optional addon to demonstrate an alternative concurrency model in Rust.
+</Note>
+
+## Architecture Differences
+
+<Tabs>
+  <Tab title="Async (Tokio)">
+    - Multiple tasks running concurrently
+    - Channel-based message passing
+    - Separate Chat and Client components
+    - Tokio runtime manages scheduling
+  </Tab>
+  
+  <Tab title="Single-Threaded">
+    - One thread, one event loop
+    - Direct function calls
+    - Integrated Server manages everything
+    - Manual polling of all clients
+  </Tab>
+</Tabs>
+
+## Main Entry Point
+
+```rust src/sync_server.rs:218
+fn main() {
+    let addr = "127.0.0.1:8888".to_string();
+    Server::new().start(addr).unwrap();
+}
+```
+
+No `#[tokio::main]` macro needed - this is standard synchronous Rust.
+
+## Core Components
+
+### Server Structure
+
+```rust src/sync_server.rs:102
+struct Server {
+    clients: Vec<Client>,
+    messages: Vec<ServerMessage>,
+    last_broadcast_msg_num: usize,
+    next_client_id: ClientId,
+}
+
+impl Server {
+    pub fn new() -> Self {
+        Self {
+            clients: Vec::new(),
+            messages: Vec::new(),
+            last_broadcast_msg_num: 0,
+            next_client_id: 3000,
+        }
+    }
+}
+```
+
+<Note>
+  All state is contained in a single `Server` struct. There's no need for channels or message passing.
+</Note>
+
+### Client Structure
+
+```rust src/sync_server.rs:57
+struct Client {
+    reader: BufReader<TcpStream>,
+    writer: BufWriter<TcpStream>,
+    client: ClientId,
+    read_buffer: Vec<u8>,
+}
+
+impl Client {
+    pub fn new(stream: TcpStream, client_id: ClientId) -> Self {
+        let _ = stream.set_nonblocking(true);
+        let reader = BufReader::new(stream.try_clone().unwrap());
+        let writer = BufWriter::new(stream);
+        Self {
+            reader,
+            writer,
+            client: client_id,
+            read_buffer: vec![0u8; 1024],
+        }
+    }
+}
+```
+
+<Steps>
+  <Step title="Non-blocking Mode">
+    `set_nonblocking(true)` allows polling without blocking
+  </Step>
+  
+  <Step title="Stream Cloning">
+    Clone stream for separate reader and writer
+  </Step>
+  
+  <Step title="Buffering">
+    Use BufReader/BufWriter for efficient I/O
+  </Step>
+</Steps>
+
+## Event Loop
+
+The server runs a simple event loop that handles new connections and polls clients:
+
+```rust src/sync_server.rs:197
+pub fn start(mut self, addr: String) -> Result<(), io::Error> {
+    let socket = TcpListener::bind(addr)?;
+    let mut stream = socket.incoming();
+
+    loop {
+        // 1. Check for new connections
+        if let Some(Ok(conn)) = stream.next() {
+            self.handle_new_connection(conn);
+        }
+
+        // 2. Poll all clients for messages and broadcast
+        self.run_chat()
+    }
+}
+```
+
+### Loop Phases
+
+<Steps>
+  <Step title="Accept New Connections">
+    Non-blocking check for new TCP connections
+  </Step>
+  
+  <Step title="Poll Existing Clients">
+    Read from all clients, collect messages
+  </Step>
+  
+  <Step title="Broadcast Messages">
+    Send accumulated messages to all clients
+  </Step>
+  
+  <Step title="Repeat">
+    Immediately loop back (no sleep/wait)
+  </Step>
+</Steps>
+
+## Handling New Connections
+
+```rust src/sync_server.rs:119
+fn handle_new_connection(&mut self, connection: TcpStream) {
+    // Create new client
+    let mut client = Client::new(connection, self.next_client_id);
+    self.next_client_id += 1;
+
+    // Send login message
+    if let Err(_) = client.push(&ServerMessage::Login(client.client)) {
+        return; // Client disconnected immediately
+    }
+
+    // Replay entire chat history
+    for msg in &self.messages {
+        if let Err(_) = client.push(msg) {
+            return; // Client disconnected
+        }
+    }
+
+    // Client is now up to date
+    self.clients.push(client);
+}
+```
+
+<Note>
+  New clients receive the full chat history immediately upon connection, ensuring they're synchronized with existing clients.
+</Note>
+
+## Client Polling
+
+```rust src/sync_server.rs:77
+pub fn poll(&mut self) -> Result<Option<ClientMessage>, io::Error> {
+    // Clear buffer
+    self.read_buffer.clear();
+
+    let bytes_read = self.reader.read(&mut self.read_buffer).unwrap();
+    if bytes_read == 0 {
+        return Ok(None);
+    }
+    
+    let msg = String::from_utf8_lossy(&self.read_buffer[..bytes_read]).to_string();
+    Ok(Some(ClientMessage::Message(
+        Message {
+            client_id: self.client,
+            msg,
+        }.into()
+    )))
+}
+```
+
+Because the socket is non-blocking:
+- Returns immediately if no data available (bytes_read = 0)
+- Returns message if data was read
+- No `.await` needed
+
+## Message Broadcasting
+
+```rust src/sync_server.rs:150
+fn run_chat(&mut self) {
+    // Phase 1: Poll all clients and collect messages
+    let mut disconnected_clients = HashSet::new();
+    for i in 0..self.clients.len() {
+        let client = self.clients.get_mut(i).unwrap();
+
+        match client.poll() {
+            Err(_) => {
+                disconnected_clients.insert(i);
+            }
+            Ok(Some(msg)) => {
+                self.messages.push(msg.into());
+                // Send ACK
+                let _ = client.push(&ServerMessage::Ack);
+            }
+            Ok(_) => (),
+        }
+    }
+
+    // Phase 2: Remove disconnected clients
+    disconnected_clients.into_iter().for_each(|i| {
+        self.clients.remove(i);
+    });
+
+    // Phase 3: Broadcast new messages to all clients
+    for client in &mut self.clients {
+        for i in self.last_broadcast_msg_num..self.messages.len() {
+            let msg = self.messages.get(i).unwrap();
+
+            if !Self::should_send_msg_to_client(msg, client.client) {
+                continue;
+            }
+
+            let _ = client.push(msg);
+        }
+    }
+
+    // Update broadcast marker
+    self.last_broadcast_msg_num = self.messages.len();
+}
+```
+
+### Why This Order?
+
+<Steps>
+  <Step title="Read First">
+    Poll all clients before broadcasting to collect all pending messages
+  </Step>
+  
+  <Step title="Clean Up">
+    Remove disconnected clients before broadcasting
+  </Step>
+  
+  <Step title="Broadcast">
+    Send all accumulated messages to remaining clients
+  </Step>
+  
+  <Step title="Track Progress">
+    Update `last_broadcast_msg_num` to avoid resending messages
+  </Step>
+</Steps>
+
+<Note>
+  This ordering prevents the need to re-borrow the clients vector, satisfying Rust's borrow checker.
+</Note>
+
+## Message Types
+
+The sync implementation uses simpler message types:
+
+```rust src/sync_server.rs:12
+struct Message {
+    client_id: ClientId,
+    msg: String,
+}
+
+enum ClientMessage {
+    Message(Message),
+}
+
+enum ServerMessage {
+    Message(Message),
+    Login(ClientId),
+    Ack,
+}
+```
+
+<Warning>
+  Unlike the async version, this implementation doesn't parse BUY/SELL commands - it just echoes messages to all clients.
+</Warning>
+
+## Sending to Clients
+
+```rust src/sync_server.rs:96
+pub fn push(&mut self, msg: &ServerMessage) -> Result<(), io::Error> {
+    self.writer.write_all(msg.to_string().as_bytes())?;
+    self.writer.flush()
+}
+```
+
+Message formatting:
+
+```rust src/sync_server.rs:39
+impl ToString for ServerMessage {
+    fn to_string(&self) -> String {
+        match self {
+            ServerMessage::Message(message) => message.to_string(),
+            ServerMessage::Login(cid) => format!("LOGIN: {}\n", cid),
+            ServerMessage::Ack => "ACK\n".to_string(),
+        }
+    }
+}
+```
+
+## Filtering Messages
+
+```rust src/sync_server.rs:142
+fn should_send_msg_to_client(msg: &ServerMessage, client_id: ClientId) -> bool {
+    match msg {
+        ServerMessage::Message(message) => message.client_id != client_id,
+        ServerMessage::Login(_) => true,
+        ServerMessage::Ack => true,
+    }
+}
+```
+
+<Note>
+  Clients don't receive their own messages back - only messages from other clients.
+</Note>
+
+## Comparison: Async vs Sync
+
+| Feature | Async (Tokio) | Single-Threaded |
+|---------|---------------|------------------|
+| **Concurrency** | Tasks + runtime | Polling loop |
+| **Blocking** | Never blocks | May miss events |
+| **Complexity** | Higher (channels) | Lower (direct calls) |
+| **Scalability** | Excellent | Limited |
+| **CPU Usage** | Efficient | Busy-waiting |
+| **Order Matching** | Full order book | N/A (echo only) |
+| **Memory** | Per-task overhead | Single stack |
+
+## Performance Considerations
+
+### Advantages
+
+- **Simplicity**: Easier to understand and debug
+- **No Runtime**: No Tokio dependency
+- **Deterministic**: Predictable execution order
+
+### Disadvantages
+
+- **Busy Waiting**: Constantly polling clients uses CPU
+- **Limited Scale**: Can't efficiently handle thousands of clients
+- **Latency**: Messages processed in batches, not immediately
+- **CPU Bound**: Event loop runs continuously
+
+## When to Use Single-Threaded
+
+<CardGroup cols={2}>
+  <Card title="Small Scale" icon="users">
+    Few clients (< 100)
+  </Card>
+  
+  <Card title="Simple Protocol" icon="message">
+    Basic request/response
+  </Card>
+  
+  <Card title="Learning" icon="graduation-cap">
+    Educational purposes
+  </Card>
+  
+  <Card title="Embedded" icon="microchip">
+    Resource-constrained environments
+  </Card>
+</CardGroup>
+
+## Running the Sync Server
+
+```bash
+cargo run --bin sync-server
+```
+
+Clients connect the same way as with the async server:
+
+```bash
+nc localhost 8888
+```
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Async Implementation" icon="bolt" href="/chatroom/async-implementation">
+    Compare with Tokio approach
+  </Card>
+  <Card title="Usage Guide" icon="terminal" href="/chatroom/usage">
+    Run and test both servers
+  </Card>
+</CardGroup>

@@ -1,0 +1,327 @@
+---
+title: "System Architecture"
+description: "Components, message flow, and architectural patterns"
+---
+
+## System Components
+
+The chatroom server consists of three main components that work together asynchronously:
+
+### 1. Server (server.rs)
+
+The `Server` struct manages the TCP listener and spawns client connections.
+
+```rust src/server.rs
+struct Server {}
+
+impl Server {
+    async fn start_server(addr: &str) {
+        let (client_msg_producer, client_msg_receiver) = mpsc::channel(256);
+        let (chat_msg_producer, _chat_msg_receiver) = broadcast::channel(256);
+
+        let mut chat = Chat::new(client_msg_receiver, chat_msg_producer.clone());
+
+        // Chat manager running in background
+        let _chat_task = tokio::spawn(async move {
+            chat.run().await;
+        });
+
+        // Listen for clients
+        let listener = TcpListener::bind(addr).await?;
+        
+        let mut user_id = thread_rng().gen_range(1000..5000);
+
+        loop {
+            let (socket, _) = listener.accept().await?;
+            
+            // Clone channels for this client
+            let client_producer = client_msg_producer.clone();
+            let chat_receiver = chat_msg_producer.subscribe();
+            
+            // Spawn client handler
+            tokio::spawn(async move {
+                ClientConnection::new(socket, client_producer, chat_receiver, user_id)
+                    .listen()
+                    .await
+            });
+        }
+    }
+}
+```
+
+**Responsibilities:**
+- Binds to TCP port 8888
+- Accepts incoming client connections
+- Assigns unique client IDs (random starting point, then incremental)
+- Spawns a Tokio task for each client
+- Creates communication channels between components
+
+### 2. Chat (chat.rs)
+
+The `Chat` struct manages the order book and matches buy/sell orders.
+
+```rust src/chat.rs
+pub struct Chat {
+    chat: Vec<OutgoingMessage>,
+    receiver: mpsc::Receiver<ServerAction>,
+    broadcaster: broadcast::Sender<OutgoingMessage>,
+    order_books: HashMap<Produce, VecDeque<Side>>,
+}
+```
+
+**Order Matching Logic:**
+
+```rust src/chat.rs:27
+fn handle_action(&mut self, action: ServerAction) {
+    match action {
+        ServerAction::Buy(good) => {
+            let order_book = self.order_books
+                .entry(good.clone())
+                .or_insert(VecDeque::new());
+
+            match order_book.front() {
+                Some(Side::Buy) | None => {
+                    // No match, add to order book
+                    order_book.push_back(Side::Buy);
+                }
+                Some(Side::Sell) => {
+                    // Match found! Remove sell order
+                    order_book.pop_front();
+                    // Broadcast trade to all clients
+                    self.broadcaster.send(OutgoingMessage::Trade(good)).unwrap();
+                }
+            }
+        }
+        ServerAction::Sell(good) => {
+            // Similar logic for sell orders...
+        }
+    }
+}
+```
+
+**Responsibilities:**
+- Maintains order books for each produce type
+- Receives orders from clients via mpsc channel
+- Matches buy and sell orders (simple FIFO matching)
+- Broadcasts trade notifications via broadcast channel
+
+### 3. ClientConnection (client.rs)
+
+The `ClientConnection` struct handles individual client I/O operations.
+
+```rust src/client.rs
+pub struct ClientConnection {
+    socket: TcpStream,
+    client_id: ClientId,
+    chatroom: mpsc::Sender<ServerAction>,
+    consumer: broadcast::Receiver<OutgoingMessage>,
+}
+```
+
+**Key Methods:**
+
+```rust src/client.rs:61
+pub async fn listen(&mut self) -> Result<(), io::Error> {
+    let (reader, mut writer) = self.socket.split();
+    let mut buf_reader = BufReader::new(reader);
+
+    // Send login message
+    Self::send_message(&mut writer, OutgoingMessage::Login(self.client_id)).await?;
+
+    loop {
+        tokio::select! {
+            // Receive broadcasts from chatroom
+            result = self.consumer.recv() => {
+                let msg = result.unwrap();
+                Self::send_message(&mut writer, msg.into()).await?;
+            }
+
+            // Read messages from client
+            result = Self::drain_client_msg(&mut buf_reader) => {
+                match result {
+                    Ok(Some(msg)) => {
+                        // Send ACK to client
+                        Self::send_message(&mut writer, OutgoingMessage::Ack(msg.produce().clone())).await?;
+                        // Forward to chatroom
+                        self.chatroom.send(msg.into()).await?;
+                    }
+                    Ok(None) => (),
+                    Err(e) => break, // Client disconnected
+                }
+            }
+        }
+    }
+}
+```
+
+**Responsibilities:**
+- Manages TCP socket for a single client
+- Uses `tokio::select!` to handle bidirectional communication
+- Parses incoming client messages
+- Sends acknowledgments and broadcasts to client
+- Forwards client orders to the chatroom
+
+## Message Flow
+
+<Steps>
+  <Step title="Client Connects">
+    Client establishes TCP connection to server on port 8888
+  </Step>
+  
+  <Step title="Server Accepts">
+    Server accepts connection, assigns unique ID, and spawns ClientConnection task
+  </Step>
+  
+  <Step title="Login Sent">
+    ClientConnection sends `LOGIN:<id>` message to client
+  </Step>
+  
+  <Step title="Client Places Order">
+    Client sends `BUY:APPLES` or `SELL:APPLES`
+  </Step>
+  
+  <Step title="Order Forwarded">
+    ClientConnection parses message and sends to Chat via mpsc channel
+  </Step>
+  
+  <Step title="Order Processing">
+    Chat checks order book:
+    - If no match: adds order to queue
+    - If match: removes opposite order and broadcasts trade
+  </Step>
+  
+  <Step title="Acknowledgment">
+    ClientConnection sends `ACK:<produce>` back to client
+  </Step>
+  
+  <Step title="Trade Broadcast">
+    If orders matched, all clients receive `TRADE:<produce>` notification
+  </Step>
+</Steps>
+
+## Channel Architecture
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                          Server                              │
+│                                                               │
+│  ┌─────────────────────────────────────────────────────┐   │
+│  │                    Chat Task                         │   │
+│  │  • Order Books (HashMap)                             │   │
+│  │  • Match Engine                                       │   │
+│  │                                                       │   │
+│  │  Receives: mpsc::Receiver<ServerAction>             │   │
+│  │  Broadcasts: broadcast::Sender<OutgoingMessage>     │   │
+│  └─────────────────────────────────────────────────────┘   │
+│            ▲                           │                     │
+│            │ mpsc                      │ broadcast           │
+│            │                           ▼                     │
+│  ┌─────────────────┐        ┌─────────────────┐            │
+│  │ ClientConnection│        │ ClientConnection│            │
+│  │    (Task 1)     │        │    (Task 2)     │            │
+│  │                 │        │                 │            │
+│  │  Sends orders   │        │  Sends orders   │            │
+│  │  Receives trades│        │  Receives trades│            │
+│  └────────┬────────┘        └────────┬────────┘            │
+│           │                          │                      │
+└───────────┼──────────────────────────┼──────────────────────┘
+            │                          │
+            ▼                          ▼
+      ┌──────────┐              ┌──────────┐
+      │ Client 1 │              │ Client 2 │
+      │  (nc)    │              │  (nc)    │
+      └──────────┘              └──────────┘
+```
+
+## Type Definitions (types.rs)
+
+### Core Types
+
+```rust src/types.rs
+pub type ClientId = u16;
+
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+pub enum Produce {
+    Apples,
+    Pears,
+    Tomatoes,
+    Potatoes,
+    Onions,
+}
+
+#[derive(Debug, Clone)]
+pub enum Side {
+    Buy,
+    Sell,
+}
+```
+
+### Message Types
+
+```rust src/types.rs:6
+#[derive(Debug, Clone)]
+pub enum OutgoingMessage {
+    Error(String),
+    Login(ClientId),
+    Ack(Produce),
+    Trade(Produce),
+}
+
+#[derive(Debug)]
+pub enum ServerAction {
+    Buy(Produce),
+    Sell(Produce),
+}
+```
+
+### Message Parsing
+
+```rust src/types.rs:77
+impl FromStr for ServerAction {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let (action, item) = s
+            .split_once(":")
+            .ok_or("Invalid message. BUY:<good> or SELL:<good> required.")?;
+
+        let item = item
+            .parse::<Produce>()
+            .map_err(|_| format!("Invalid good: {item}"))?;
+
+        match action {
+            "BUY" => Ok(ServerAction::Buy(item)),
+            "SELL" => Ok(ServerAction::Sell(item)),
+            _ => Err(format!("Invalid action: {action}")),
+        }
+    }
+}
+```
+
+## Concurrency Model
+
+<Note>
+  The server uses Tokio's **task-based concurrency** model:
+  - One task manages the order book and matching engine
+  - One task per connected client handles I/O
+  - Communication happens via message passing (channels)
+  - No shared mutable state - all coordination via channels
+</Note>
+
+### Advantages
+
+- **Scalability**: Handles many concurrent clients efficiently
+- **Safety**: No data races due to message passing architecture
+- **Simplicity**: Each component has clear responsibilities
+- **Performance**: Async I/O prevents blocking on slow clients
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Async Implementation" icon="bolt" href="/chatroom/async-implementation">
+    Deep dive into Tokio-based async server
+  </Card>
+  <Card title="Sync Implementation" icon="clock" href="/chatroom/sync-implementation">
+    Explore single-threaded alternative
+  </Card>
+</CardGroup>

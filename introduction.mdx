@@ -1,0 +1,55 @@
+---
+title: "Rust Examples"
+description: "A collection of Rust code examples demonstrating async programming, matching engines, and database integration"
+---
+
+## Overview
+
+This repository contains three production-quality Rust implementations showcasing different domains and design patterns:
+
+<CardGroup cols={3}>
+  <Card title="Chatroom Server" icon="messages" href="/chatroom/overview">
+    Async TCP server with Tokio demonstrating concurrent client handling and message broadcasting
+  </Card>
+  <Card title="Order Book Engine" icon="chart-line" href="/order-book/overview">
+    High-performance matching engine with price-time priority using BTreeSet
+  </Card>
+  <Card title="ParadeDB Search" icon="magnifying-glass" href="/paradedb/overview">
+    Full-text search system demonstrating PostgreSQL integration and query patterns
+  </Card>
+</CardGroup>
+
+## Key Features
+
+<CardGroup cols={2}>
+  <Card title="Async Programming" icon="bolt">
+    Learn Tokio-based async patterns with real-world TCP server implementation
+  </Card>
+  <Card title="Data Structures" icon="sitemap">
+    Explore BTreeSet for O(log n) operations in trading systems
+  </Card>
+  <Card title="Database Integration" icon="database">
+    PostgreSQL integration with full-text search capabilities using ParadeDB
+  </Card>
+  <Card title="Testing Patterns" icon="vial">
+    Comprehensive test suites demonstrating Rust testing best practices
+  </Card>
+</CardGroup>
+
+## Getting Started
+
+<Steps>
+  <Step title="Check Prerequisites">
+    Ensure you have Rust 1.70+ and Cargo installed. For ParadeDB, you'll also need Docker.
+  </Step>
+  <Step title="Choose an Example">
+    Browse the documentation for each example to understand the architecture and design decisions.
+  </Step>
+  <Step title="Run the Code">
+    Each example includes detailed usage instructions with commands to build and run.
+  </Step>
+</Steps>
+
+<Card title="Prerequisites" icon="list-check" href="/prerequisites" horizontal>
+  View the complete list of prerequisites and setup instructions
+</Card>

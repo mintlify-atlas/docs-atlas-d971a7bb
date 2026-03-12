@@ -1,0 +1,403 @@
+---
+title: Architecture
+description: System components, database schema, and design patterns
+---
+
+## System Overview
+
+The ParadeDB search demo follows a modular architecture with clear separation of concerns:
+
+```mermaid
+graph TD
+    A[CLI main.rs] --> B[DbConnection db.rs]
+    A --> C[Article Fetcher fetcher.rs]
+    C --> D[JSON Data Files]
+    B --> E[ParadeDB/PostgreSQL]
+    E --> F[BM25 Search Index]
+```
+
+## Core Components
+
+### 1. Main Module (`main.rs`)
+
+The entry point handles CLI argument parsing and command routing.
+
+#### Command Structure
+
+```rust main.rs
+#[derive(Debug, clap::Subcommand)]
+enum Command {
+    /// Update the database
+    Update,
+    /// Search for articles
+    Search {
+        /// The search query string
+        #[arg(trailing_var_arg = true)]
+        query: Vec<String>,
+    },
+}
+```
+
+<AccordionGroup>
+  <Accordion title="Update Command">
+    Reads articles from `data/sample_articles.json` and inserts them into the database:
+    
+    ```rust main.rs
+    fn update_from_json(conn: &mut db::DbConnection) -> Result<(), SearchError> {
+        let articles = fetcher::read_articles_from_disk("data/sample_articles.json")?;
+
+        for article in articles {
+            conn.insert_article(&article)?;
+        }
+
+        Ok(())
+    }
+    ```
+    
+    **Workflow:**
+    1. Parse JSON file from disk
+    2. Deserialize into `Article` structs
+    3. Insert each article via database connection
+  </Accordion>
+  
+  <Accordion title="Search Command">
+    Accepts multiple query terms and performs full-text search:
+    
+    ```rust main.rs
+    fn search_articles(conn: &mut db::DbConnection, query: &str) -> Result<(), postgres::Error> {
+        let articles = conn.search_articles(query)?;
+
+        for article in articles {
+            println!("--- BREAKING ---");
+            println!("**{}**", article.title());
+            println!();
+            println!("{}", article.content());
+            println!("\nPublished at: {}", article.published_at());
+            println!("\n\n\n");
+        }
+
+        Ok(())
+    }
+    ```
+    
+    **Features:**
+    - Joins query arguments with spaces
+    - Displays results with formatted output
+    - Shows title, content, and publication date
+  </Accordion>
+</AccordionGroup>
+
+#### Error Handling
+
+The application defines custom error types using `thiserror`:
+
+```rust main.rs
+#[derive(Debug, thiserror::Error)]
+pub enum SearchError {
+    #[error(transparent)]
+    PostgresError(#[from] postgres::Error),
+    #[error(transparent)]
+    ErrorReadingJsonError(#[from] std::io::Error),
+}
+```
+
+<Note>
+  The `#[error(transparent)]` attribute forwards the underlying error's Display implementation.
+</Note>
+
+### 2. Database Module (`db.rs`)
+
+Handles all PostgreSQL operations including connection management, schema initialization, and queries.
+
+#### DbConnection Structure
+
+```rust db.rs
+pub struct DbConnection {
+    client: Client,
+}
+```
+
+The `DbConnection` wraps a PostgreSQL client and provides three primary operations:
+
+<CardGroup cols={3}>
+  <Card title="init_database()" icon="database">
+    Creates table and BM25 index
+  </Card>
+  <Card title="insert_article()" icon="plus">
+    Inserts individual articles
+  </Card>
+  <Card title="search_articles()" icon="magnifying-glass">
+    Performs full-text search
+  </Card>
+</CardGroup>
+
+#### Insert Operation
+
+```rust db.rs
+pub fn insert_article(&mut self, article: &Article) -> Result<(), postgres::Error> {
+    self.client.execute(
+        "INSERT INTO articles (id, title, content, published_at) VALUES ($1, $2, $3, $4)",
+        &[
+            &article.id(),
+            &article.title(),
+            &article.content(),
+            &article.published_at(),
+        ],
+    )?;
+    Ok(())
+}
+```
+
+**Key Points:**
+- Uses parameterized queries to prevent SQL injection
+- Accepts article reference to avoid ownership transfer
+- Returns `Result` for error propagation
+
+#### Search Operation
+
+The search implementation uses ParadeDB's `@@` operator and scoring:
+
+```rust db.rs
+pub fn search_articles(&mut self, query: &str) -> Result<Vec<Article>, postgres::Error> {
+    let rows = self
+        .client
+        .query(
+            "SELECT id, title, content, published_at, paradedb.score(id) 
+             FROM articles 
+             WHERE title @@ $1 OR content @@ $1 
+             ORDER BY score DESC",
+            &[&query],
+        );
+
+    Ok(rows?
+        .into_iter()
+        .map(|row| {
+            let id = row.get::<_, Uuid>("id");
+            let title = row.get::<_, String>("title");
+            let content = row.get::<_, String>("content");
+            let published_at = row.get::<_, DateTime<Utc>>("published_at");
+
+            Article::new(id, title, content, published_at)
+        })
+        .collect())
+}
+```
+
+<Tip>
+  The `@@` operator is ParadeDB's full-text search operator. It matches against the BM25 index.
+</Tip>
+
+**Query Breakdown:**
+- **`title @@ $1 OR content @@ $1`**: Searches both title and content fields
+- **`paradedb.score(id)`**: Computes relevance score using BM25 algorithm
+- **`ORDER BY score DESC`**: Returns most relevant results first
+
+### 3. Fetcher Module (`fetcher.rs`)
+
+Defines data models and handles JSON deserialization.
+
+#### Article Model
+
+```rust fetcher.rs
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Article {
+    id: Uuid,
+    title: String,
+    content: String,
+    published_at: DateTime<Utc>,
+}
+```
+
+**Design Principles:**
+- **Domain Separation**: Article struct is intentionally decoupled from database implementation
+- **Immutability**: Fields are private with getter methods only
+- **Type Safety**: Uses `Uuid` and `DateTime<Utc>` instead of strings
+
+#### JSON Deserialization
+
+```rust fetcher.rs
+pub fn read_articles_from_disk(path: &str) -> Result<Articles, std::io::Error> {
+    let file = File::open(path)?;
+    let reader = BufReader::new(file);
+    let articles: Articles = serde_json::from_reader(reader)?;
+    Ok(articles)
+}
+```
+
+**Implementation Details:**
+- Uses `BufReader` for efficient file reading
+- Leverages `serde_json` for automatic deserialization
+- Returns `io::Error` for file and parsing errors
+
+## Database Schema
+
+### Articles Table
+
+```sql
+CREATE TABLE IF NOT EXISTS articles (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    published_at TIMESTAMP WITH TIME ZONE NOT NULL
+);
+```
+
+<ResponseField name="id" type="UUID" required>
+  Primary key, automatically generated using PostgreSQL's `gen_random_uuid()`
+</ResponseField>
+
+<ResponseField name="title" type="TEXT" required>
+  Article headline, indexed for full-text search
+</ResponseField>
+
+<ResponseField name="content" type="TEXT" required>
+  Article body content, indexed for full-text search
+</ResponseField>
+
+<ResponseField name="published_at" type="TIMESTAMP WITH TIME ZONE" required>
+  Publication timestamp stored with timezone awareness
+</ResponseField>
+
+### BM25 Search Index
+
+```sql
+CREATE INDEX IF NOT EXISTS articles_search_idx 
+ON articles 
+USING bm25(id, title, content) 
+WITH (key_field='id');
+```
+
+**Index Configuration:**
+- **Index Method**: `bm25` (ParadeDB's ranking algorithm)
+- **Indexed Columns**: `title` and `content`
+- **Key Field**: `id` (required by ParadeDB for scoring)
+
+<Warning>
+  The `key_field` parameter must be a unique column. Without it, the index creation will fail.
+</Warning>
+
+## Data Flow
+
+### Update Flow
+
+<Steps>
+  <Step title="Read JSON">
+    `fetcher::read_articles_from_disk()` loads and deserializes articles from `data/sample_articles.json`
+  </Step>
+  
+  <Step title="Iterate Articles">
+    Main loop processes each article individually
+  </Step>
+  
+  <Step title="Insert to Database">
+    `DbConnection::insert_article()` executes parameterized INSERT statement
+  </Step>
+  
+  <Step title="Index Update">
+    PostgreSQL automatically updates the BM25 index with new content
+  </Step>
+</Steps>
+
+### Search Flow
+
+<Steps>
+  <Step title="Parse Query">
+    CLI joins multiple query arguments into a single search string
+  </Step>
+  
+  <Step title="Execute Search">
+    `DbConnection::search_articles()` runs full-text query with BM25 scoring
+  </Step>
+  
+  <Step title="Score Results">
+    ParadeDB computes relevance scores and sorts by descending score
+  </Step>
+  
+  <Step title="Deserialize Rows">
+    Map database rows to `Article` structs using type-safe getters
+  </Step>
+  
+  <Step title="Display Results">
+    Format and print articles to stdout
+  </Step>
+</Steps>
+
+## Design Patterns
+
+<CardGroup cols={2}>
+  <Card title="Separation of Concerns" icon="layer-group">
+    Each module has a single responsibility:
+    - `main.rs`: CLI and orchestration
+    - `db.rs`: Database operations
+    - `fetcher.rs`: Data models and I/O
+  </Card>
+  
+  <Card title="Error Propagation" icon="triangle-exclamation">
+    Uses Rust's `Result<T, E>` type throughout with the `?` operator for clean error handling
+  </Card>
+  
+  <Card title="Type Safety" icon="shield-check">
+    Leverages strong typing with `Uuid`, `DateTime`, and custom structs to prevent runtime errors
+  </Card>
+  
+  <Card title="Resource Management" icon="box">
+    Rust's ownership system ensures database connections are properly closed
+  </Card>
+</CardGroup>
+
+## Dependencies
+
+From `Cargo.toml`:
+
+```toml Cargo.toml
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+clap = { version = "4", features = ["derive"] }
+postgres = "0.19"
+postgres-types = { version = "0.2", features = ["with-uuid-1", "with-chrono-0_4"] }
+thiserror = "1.0"
+```
+
+<AccordionGroup>
+  <Accordion title="serde & serde_json">
+    Serialization framework for JSON parsing with derive macros
+  </Accordion>
+  
+  <Accordion title="chrono">
+    Date/time library with timezone support and serde integration
+  </Accordion>
+  
+  <Accordion title="uuid">
+    UUID generation and parsing with v4 (random) support
+  </Accordion>
+  
+  <Accordion title="clap">
+    CLI framework with derive macros for argument parsing
+  </Accordion>
+  
+  <Accordion title="postgres & postgres-types">
+    PostgreSQL client with type conversions for UUID and DateTime
+  </Accordion>
+  
+  <Accordion title="thiserror">
+    Ergonomic error type derivation
+  </Accordion>
+</AccordionGroup>
+
+## Extension Points
+
+The architecture can be extended to support:
+
+- **Data Fetching**: Replace `read_articles_from_disk()` with HTTP client to fetch from APIs
+- **Advanced Ranking**: Add custom scoring logic beyond BM25
+- **Field Weighting**: Prioritize title matches over content matches
+- **Pagination**: Implement LIMIT/OFFSET for large result sets
+- **Connection Pooling**: Use `r2d2` or `deadpool` for concurrent access
+- **Async Operations**: Port to `tokio-postgres` for async/await support
+
+<Card title="Try It Out" icon="play" href="/paradedb/usage">
+  Learn how to run update and search commands with real examples
+</Card>

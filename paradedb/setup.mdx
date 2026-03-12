@@ -1,0 +1,291 @@
+---
+title: ParadeDB Setup
+description: Docker configuration and database initialization steps
+---
+
+## Prerequisites
+
+Before starting, ensure you have:
+
+<CardGroup cols={2}>
+  <Card title="Docker" icon="docker">
+    Docker Engine 20.10+ or Docker Desktop
+  </Card>
+  <Card title="Rust" icon="rust">
+    Rust 1.70+ with Cargo installed
+  </Card>
+</CardGroup>
+
+## Docker Compose Configuration
+
+The project uses Docker Compose to run ParadeDB. Here's the complete configuration:
+
+```yaml docker-compose.yml
+version: '3.8'
+
+services:
+  paradedb:
+    image: paradedb/paradedb:latest
+    container_name: paradedb
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres123
+      - POSTGRES_DB=parade
+    ports:
+      - "5433:5432"
+    volumes:
+      - paradedb_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U postgres" ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    command: >
+      bash -c "
+        docker-entrypoint.sh postgres &
+        until pg_isready -U postgres; do 
+          echo 'Waiting for PostgreSQL to start...'
+          sleep 1
+        done
+        echo 'PostgreSQL started, creating parade role and database...'
+        psql -U postgres -d postgres -c 'CREATE USER parade WITH PASSWORD 'parade123';' || true
+        psql -U postgres -d postgres -c 'GRANT ALL ON SCHEMA public TO parade;' || true
+        psql -U postgres -d postgres -c 'CREATE DATABASE parade OWNER parade;' || true
+        wait
+      "
+
+volumes:
+  paradedb_data:
+    driver: local
+```
+
+### Configuration Details
+
+<AccordionGroup>
+  <Accordion title="Port Mapping">
+    ParadeDB is exposed on **port 5433** (host) mapping to port 5432 (container) to avoid conflicts with local PostgreSQL installations.
+  </Accordion>
+  
+  <Accordion title="Database Credentials">
+    - **Admin User**: `postgres` / `postgres123`
+    - **Database**: `parade`
+    - **Connection String**: `host=localhost port=5433 user=postgres password=postgres123 dbname=parade`
+  </Accordion>
+  
+  <Accordion title="Persistent Storage">
+    The `paradedb_data` volume ensures your articles persist between container restarts.
+  </Accordion>
+  
+  <Accordion title="Health Checks">
+    The container runs `pg_isready` every 5 seconds to verify PostgreSQL availability before accepting connections.
+  </Accordion>
+</AccordionGroup>
+
+## Installation Steps
+
+<Steps>
+  <Step title="Clone and Navigate">
+    Navigate to the project directory:
+    
+    ```bash
+    cd paradedb
+    ```
+  </Step>
+  
+  <Step title="Start ParadeDB Container">
+    Launch the ParadeDB service using Docker Compose:
+    
+    ```bash
+    docker-compose up -d
+    ```
+    
+    This will:
+    - Pull the `paradedb/paradedb:latest` image
+    - Create a PostgreSQL database with ParadeDB extension
+    - Start the container in detached mode
+    - Initialize the database user and schema
+    
+    <Note>
+      The `-d` flag runs the container in the background.
+    </Note>
+  </Step>
+  
+  <Step title="Verify Container Status">
+    Check that the container is running:
+    
+    ```bash
+    docker ps | grep paradedb
+    ```
+    
+    You should see output similar to:
+    ```
+    paradedb   paradedb/paradedb:latest   Up 10 seconds (healthy)
+    ```
+  </Step>
+  
+  <Step title="Check Database Logs">
+    View the initialization logs:
+    
+    ```bash
+    docker-compose logs paradedb
+    ```
+    
+    Look for:
+    ```
+    PostgreSQL started, creating parade role and database...
+    ```
+  </Step>
+  
+  <Step title="Install Rust Dependencies">
+    Build the Rust project and download dependencies:
+    
+    ```bash
+    cargo build --release
+    ```
+  </Step>
+</Steps>
+
+## Database Initialization
+
+The application automatically initializes the database schema on first run. Here's what happens:
+
+### Schema Creation
+
+The `init_database()` function in `src/db.rs:61-76` creates:
+
+```rust db.rs
+pub fn init_database(&mut self) -> Result<(), postgres::Error> {
+    self.client
+        .batch_execute(
+            "
+            CREATE TABLE IF NOT EXISTS articles (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                title TEXT NOT NULL,
+                content TEXT NOT NULL,
+                published_at TIMESTAMP WITH TIME ZONE NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS articles_search_idx 
+            ON articles 
+            USING bm25(id, title, content) 
+            WITH (key_field='id');
+            ",
+        )?;
+    Ok(())
+}
+```
+
+<Warning>
+  The BM25 index is critical for full-text search. Without it, queries will fail.
+</Warning>
+
+### What Gets Created
+
+1. **Articles Table**
+   - `id`: UUID primary key (auto-generated)
+   - `title`: Article title (text)
+   - `content`: Article body (text)
+   - `published_at`: Publication timestamp with timezone
+
+2. **BM25 Search Index**
+   - Index name: `articles_search_idx`
+   - Indexed fields: `title` and `content`
+   - Key field: `id` (required by ParadeDB)
+
+## Connection Configuration
+
+The application connects to ParadeDB using these settings from `src/db.rs:13-19`:
+
+```rust db.rs
+pub fn new() -> Result<Self, postgres::Error> {
+    let client = Client::connect(
+        "host=localhost port=5433 user=postgres password=postgres123 dbname=parade",
+        NoTls,
+    )?;
+
+    Ok(Self { client })
+}
+```
+
+<Note>
+  The connection uses `NoTls` for local development. For production, configure SSL/TLS encryption.
+</Note>
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Port 5433 Already in Use">
+    If port 5433 is occupied:
+    
+    1. Stop the conflicting service:
+       ```bash
+       lsof -ti:5433 | xargs kill -9
+       ```
+    
+    2. Or change the port in `docker-compose.yml`:
+       ```yaml
+       ports:
+         - "5434:5432"  # Use different port
+       ```
+       
+       Then update the connection string in `src/db.rs` to match.
+  </Accordion>
+  
+  <Accordion title="Container Won't Start">
+    Check Docker logs:
+    ```bash
+    docker-compose logs -f paradedb
+    ```
+    
+    Common issues:
+    - Insufficient disk space
+    - Docker daemon not running
+    - Previous container not properly stopped
+    
+    Try removing old containers:
+    ```bash
+    docker-compose down -v
+    docker-compose up -d
+    ```
+  </Accordion>
+  
+  <Accordion title="Connection Refused">
+    Ensure the container is healthy:
+    ```bash
+    docker inspect paradedb | grep -A 5 Health
+    ```
+    
+    Wait for the health check to pass before running Rust commands.
+  </Accordion>
+  
+  <Accordion title="Permission Denied on Volume">
+    On Linux, Docker volumes may have permission issues:
+    ```bash
+    sudo chown -R $USER:$USER ./paradedb_data
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Verifying the Setup
+
+Test the database connection manually:
+
+```bash
+psql -h localhost -p 5433 -U postgres -d parade
+```
+
+Password: `postgres123`
+
+Then verify ParadeDB extension:
+
+```sql
+SELECT * FROM pg_extension WHERE extname = 'paradedb';
+```
+
+You should see the ParadeDB extension listed.
+
+## Next Steps
+
+<Card title="Explore Architecture" icon="diagram-project" href="/paradedb/architecture">
+  Learn about the database schema, connection patterns, and component design
+</Card>

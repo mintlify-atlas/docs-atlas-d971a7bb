@@ -1,0 +1,500 @@
+---
+title: Usage Guide
+description: How to run update and search commands with practical examples
+---
+
+## Running the Application
+
+The application provides two main commands through a Clap-based CLI:
+
+<CardGroup cols={2}>
+  <Card title="update" icon="database">
+    Load articles from JSON into ParadeDB
+  </Card>
+  <Card title="search" icon="magnifying-glass">
+    Query articles with full-text search
+  </Card>
+</CardGroup>
+
+## Update Command
+
+The `update` command reads articles from `data/sample_articles.json` and inserts them into the database.
+
+### Basic Usage
+
+```bash
+cargo run -- update
+```
+
+### What Happens
+
+<Steps>
+  <Step title="Initialize Database">
+    Creates the `articles` table and BM25 index if they don't exist
+  </Step>
+  
+  <Step title="Read JSON File">
+    Loads articles from `data/sample_articles.json`
+  </Step>
+  
+  <Step title="Insert Articles">
+    Iterates through articles and inserts each one into PostgreSQL
+  </Step>
+  
+  <Step title="Build Index">
+    ParadeDB automatically updates the BM25 search index
+  </Step>
+</Steps>
+
+### Expected Output
+
+```bash
+Database Initialized!
+```
+
+<Note>
+  Running `update` multiple times will attempt to insert duplicate articles. Ensure you clear the database first or modify the code to handle duplicates.
+</Note>
+
+### Sample Data Format
+
+The JSON file contains articles with this structure:
+
+```json data/sample_articles.json
+{
+  "articles": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "title": "Breakthrough in Quantum Computing: New Qubit Record Set",
+      "content": "Scientists at the Quantum Research Institute have achieved a major milestone in quantum computing, successfully maintaining coherence in 1000 qubits for over an hour. This breakthrough brings us one step closer to practical quantum computers that could revolutionize fields from cryptography to drug discovery.",
+      "published_at": "2024-03-14T08:30:00Z"
+    }
+  ]
+}
+```
+
+## Search Command
+
+The `search` command performs full-text search across article titles and content.
+
+### Basic Syntax
+
+```bash
+cargo run -- search <query terms>
+```
+
+The query can contain multiple words, which are joined together with spaces:
+
+```bash
+# Single word
+cargo run -- search quantum
+
+# Multiple words
+cargo run -- search quantum computing
+
+# Phrase search
+cargo run -- search "renewable energy"
+```
+
+## Search Examples
+
+Let's explore real search scenarios with the sample data.
+
+### Example 1: Technology Search
+
+```bash
+cargo run -- search quantum computing
+```
+
+**Output:**
+
+```
+Articles:
+--- BREAKING ---
+**Breakthrough in Quantum Computing: New Qubit Record Set**
+
+Scientists at the Quantum Research Institute have achieved a major milestone in quantum computing, successfully maintaining coherence in 1000 qubits for over an hour. This breakthrough brings us one step closer to practical quantum computers that could revolutionize fields from cryptography to drug discovery.
+
+Published at: 2024-03-14 08:30:00 UTC
+```
+
+<Tip>
+  Results are ordered by BM25 relevance score, so articles with both "quantum" and "computing" in the title rank higher.
+</Tip>
+
+### Example 2: Climate Topics
+
+```bash
+cargo run -- search climate renewable energy
+```
+
+**Expected Results:**
+
+Articles about:
+- "Global Climate Summit Yields Historic Agreement"
+- "Breakthrough in Renewable Energy Storage"
+
+Both articles match because they contain terms related to climate and energy.
+
+### Example 3: AI and Technology
+
+```bash
+cargo run -- search artificial intelligence AI
+```
+
+**Expected Results:**
+
+```
+--- BREAKING ---
+**Revolutionary AI Model Demonstrates Human-Level Reasoning**
+
+A new artificial intelligence model developed by researchers has demonstrated unprecedented capabilities in logical reasoning and problem-solving, matching human performance across a wide range of cognitive tasks. The breakthrough raises both excitement and ethical concerns in the scientific community.
+
+Published at: 2024-03-12 11:20:00 UTC
+```
+
+### Example 4: Space Exploration
+
+```bash
+cargo run -- search Mars space
+```
+
+**Expected Results:**
+
+```
+--- BREAKING ---
+**Space Tourism Company Announces First Commercial Flight to Mars**
+
+SpaceVentures Inc. has revealed plans for the first commercial passenger flight to Mars, scheduled for 2030. The ambitious project includes development of new spacecraft technology and establishment of preliminary habitation modules on the red planet.
+
+Published at: 2024-03-11 09:15:00 UTC
+```
+
+### Example 5: Medical Research
+
+```bash
+cargo run -- search cancer treatment discovery
+```
+
+**Expected Results:**
+
+```
+--- BREAKING ---
+**Major Discovery in Cancer Treatment**
+
+Researchers have identified a novel mechanism for targeting cancer cells that could lead to more effective treatments with fewer side effects. The discovery, which involves a previously unknown cellular pathway, has shown promising results in initial clinical trials.
+
+Published at: 2024-03-09 16:45:00 UTC
+```
+
+## Understanding Search Results
+
+### Result Format
+
+Each article is displayed with:
+
+```
+--- BREAKING ---          # Result separator
+**[Article Title]**       # Bold title
+                          # Empty line
+[Article Content]         # Full content text
+                          # Empty line
+Published at: [Date]      # ISO 8601 timestamp
+```
+
+### BM25 Scoring
+
+ParadeDB ranks results using the **BM25 algorithm**, which considers:
+
+<CardGroup cols={3}>
+  <Card title="Term Frequency" icon="chart-line">
+    How often query terms appear in the document
+  </Card>
+  <Card title="Document Length" icon="ruler">
+    Shorter documents with matches rank higher
+  </Card>
+  <Card title="Inverse Document Frequency" icon="balance-scale">
+    Rare terms are weighted more than common ones
+  </Card>
+</CardGroup>
+
+### Query Behavior
+
+The search query in the SQL (from `src/db.rs:40-42`):
+
+```sql
+SELECT id, title, content, published_at, paradedb.score(id) 
+FROM articles 
+WHERE title @@ $1 OR content @@ $1 
+ORDER BY score DESC
+```
+
+**How It Works:**
+- **`@@` Operator**: ParadeDB's full-text search operator
+- **`title @@ $1 OR content @@ $1`**: Searches both fields independently
+- **`paradedb.score(id)`**: Computes BM25 relevance score
+- **`ORDER BY score DESC`**: Returns best matches first
+
+<Warning>
+  The current implementation treats all query terms as a single phrase. For more advanced queries (AND/OR logic, phrase matching), you'd need to modify the SQL or use ParadeDB's query parser.
+</Warning>
+
+## Command-Line Options
+
+### Display Help
+
+```bash
+cargo run -- --help
+```
+
+**Output:**
+
+```
+Usage: paradedb <COMMAND>
+
+Commands:
+  update  Update the database
+  search  Search for articles
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version
+```
+
+### Command-Specific Help
+
+```bash
+cargo run -- search --help
+```
+
+**Output:**
+
+```
+Search for articles
+
+Usage: paradedb search [QUERY]...
+
+Arguments:
+  [QUERY]...  The search query string
+
+Options:
+  -h, --help  Print help
+```
+
+## Advanced Usage Patterns
+
+### Release Build
+
+For better performance, compile with optimizations:
+
+```bash
+cargo build --release
+./target/release/paradedb search quantum computing
+```
+
+The release build includes:
+- Link-time optimization (LTO)
+- Better runtime performance
+- Smaller binary size
+
+### Scripting and Automation
+
+<CodeGroup>
+
+```bash Batch Search
+#!/bin/bash
+# Search for multiple topics
+
+queries=(
+  "quantum computing"
+  "artificial intelligence"
+  "renewable energy"
+  "cancer treatment"
+)
+
+for query in "${queries[@]}"; do
+  echo "=== Searching: $query ==="
+  cargo run --release -- search $query
+  echo ""
+done
+```
+
+```bash Export Results
+#!/bin/bash
+# Export search results to file
+
+cargo run -- search quantum computing > quantum_results.txt
+```
+
+```bash Database Reset
+#!/bin/bash
+# Clear and reload database
+
+psql -h localhost -p 5433 -U postgres -d parade -c "DROP TABLE IF EXISTS articles CASCADE;"
+cargo run -- update
+```
+
+</CodeGroup>
+
+### Custom Data Loading
+
+To load your own articles, create a JSON file matching the schema:
+
+```json my_articles.json
+{
+  "articles": [
+    {
+      "id": "123e4567-e89b-12d3-a456-426614174000",
+      "title": "Your Article Title",
+      "content": "Your article content here...",
+      "published_at": "2024-03-15T10:00:00Z"
+    }
+  ]
+}
+```
+
+Then modify `src/main.rs:39` to point to your file:
+
+```rust main.rs
+let articles = fetcher::read_articles_from_disk("my_articles.json")?;
+```
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="No Search Results">
+    **Possible Causes:**
+    - Database not initialized: Run `cargo run -- update` first
+    - Query too specific: Try broader search terms
+    - Typos in query: Check spelling
+    
+    **Verify Data:**
+    ```bash
+    psql -h localhost -p 5433 -U postgres -d parade -c "SELECT COUNT(*) FROM articles;"
+    ```
+  </Accordion>
+  
+  <Accordion title="Connection Error">
+    **Error Message:**
+    ```
+    Error: PostgresError(connection to server failed: Connection refused)
+    ```
+    
+    **Solution:**
+    1. Ensure ParadeDB container is running:
+       ```bash
+       docker ps | grep paradedb
+       ```
+    
+    2. Check container health:
+       ```bash
+       docker inspect paradedb | grep -A 5 Health
+       ```
+    
+    3. Restart if needed:
+       ```bash
+       docker-compose restart paradedb
+       ```
+  </Accordion>
+  
+  <Accordion title="Duplicate Key Error">
+    **Error Message:**
+    ```
+    Error: PostgresError(duplicate key value violates unique constraint)
+    ```
+    
+    **Cause:**
+    Articles with the same ID already exist in the database.
+    
+    **Solutions:**
+    
+    1. Clear the table:
+       ```sql
+       TRUNCATE TABLE articles;
+       ```
+    
+    2. Or drop and recreate:
+       ```sql
+       DROP TABLE articles CASCADE;
+       ```
+       Then run `cargo run -- update` again.
+  </Accordion>
+  
+  <Accordion title="BM25 Index Not Found">
+    **Error Message:**
+    ```
+    Error: index "articles_search_idx" does not exist
+    ```
+    
+    **Solution:**
+    The database initialization may have failed. Manually create the index:
+    
+    ```sql
+    CREATE INDEX articles_search_idx 
+    ON articles 
+    USING bm25(id, title, content) 
+    WITH (key_field='id');
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Performance Considerations
+
+<CardGroup cols={2}>
+  <Card title="Index Warmup" icon="fire">
+    First searches after startup may be slower as PostgreSQL loads index into memory
+  </Card>
+  
+  <Card title="Result Set Size" icon="layer-group">
+    Large result sets are fully materialized in memory. Consider adding LIMIT clauses for production use
+  </Card>
+  
+  <Card title="Connection Pooling" icon="plug">
+    Current implementation uses a single connection. For concurrent access, implement connection pooling
+  </Card>
+  
+  <Card title="Index Maintenance" icon="wrench">
+    PostgreSQL's autovacuum keeps the BM25 index optimized automatically
+  </Card>
+</CardGroup>
+
+## Next Steps
+
+<Steps>
+  <Step title="Experiment with Queries">
+    Try different search terms to understand BM25 ranking behavior
+  </Step>
+  
+  <Step title="Load Custom Data">
+    Create your own articles JSON and import them
+  </Step>
+  
+  <Step title="Monitor Performance">
+    Use `EXPLAIN ANALYZE` in psql to understand query plans:
+    ```sql
+    EXPLAIN ANALYZE 
+    SELECT * FROM articles 
+    WHERE title @@ 'quantum' OR content @@ 'quantum';
+    ```
+  </Step>
+  
+  <Step title="Extend Functionality">
+    Add features like pagination, filtering by date, or field-weighted search
+  </Step>
+</Steps>
+
+## Quick Reference
+
+| Command | Description |
+|---------|-------------|
+| `cargo run -- update` | Load articles from JSON into database |
+| `cargo run -- search <terms>` | Search articles by keywords |
+| `cargo run -- --help` | Display help information |
+| `cargo build --release` | Build optimized binary |
+| `docker-compose up -d` | Start ParadeDB container |
+| `docker-compose logs -f` | View container logs |
+
+<Card title="Back to Overview" icon="arrow-left" href="/paradedb/overview">
+  Review the project overview and architecture details
+</Card>

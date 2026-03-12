@@ -1,0 +1,387 @@
+---
+title: "Matching Algorithm"
+description: "Deep dive into the price-time priority matching algorithm and order execution flow"
+---
+
+## Overview
+
+The matching algorithm implements a **price-time priority** matching system, which is the standard used by most modern exchanges. Orders are matched based on:
+
+1. **Price priority**: Best prices match first
+2. **Time priority**: Earlier orders at the same price match first
+
+## Matching Logic Flow
+
+<Steps>
+  <Step title="Order Submission">
+    A new order is inserted into the appropriate BTreeSet (bid or ask)
+  </Step>
+  
+  <Step title="Matching Check">
+    The engine checks if the best bid price ≥ best ask price
+  </Step>
+  
+  <Step title="Trade Creation">
+    If matched, calculate execution price and quantity
+  </Step>
+  
+  <Step title="Quantity Update">
+    Reduce order quantities or remove fully filled orders
+  </Step>
+  
+  <Step title="Repeat">
+    Continue matching until no more crossing orders exist
+  </Step>
+</Steps>
+
+## Core Algorithm Implementation
+
+### Submit Order Method
+
+```rust main.rs:125-132
+pub fn submit_order(&mut self, order: Order) -> Vec<Trade> {
+    match order.side {
+        Side::Buy => self.bid.insert(order),
+        Side::Sell => self.ask.insert(order),
+    };
+
+    self.match_orders()
+}
+```
+
+The `submit_order` method:
+1. Inserts the order into the correct book
+2. Attempts to match orders
+3. Returns all trades that occurred
+
+### Match Orders Method
+
+The heart of the matching engine:
+
+```rust main.rs:138-191
+fn match_orders(&mut self) -> Vec<Trade> {
+    let mut trades = Vec::new();
+
+    // while there's both a bid and ask. don't pop yet
+    while !self.bid.is_empty() && !self.ask.is_empty() {
+        let bid_order = self.bid.last().unwrap();
+        let ask_order = self.ask.first().unwrap();
+
+        if bid_order.price < ask_order.price {
+            // Nothing left to do. No match.
+            break;
+        }
+
+        // They matched we'll need to update one and remove the other
+        // Since we only have an immutable reference, we need to pop and then reinsert
+        let mut bid_order = self.bid.pop_last().unwrap();
+        let mut ask_order = self.ask.pop_first().unwrap();
+
+        let qty_matched = std::cmp::min(bid_order.quantity, ask_order.quantity);
+
+        // Best price goes to the liquidity taker. If bid order came in later, it gets the best price.
+        // Otherwise, the ask order gets the best price.
+        // Same logic with party and counterparty order id.
+        let (trade_price, party_order_id, counterparty_order_id) =
+            if bid_order.id > ask_order.id {
+                (ask_order.price, bid_order.id, ask_order.id)
+            } else {
+                (bid_order.price, ask_order.id, bid_order.id)
+            };
+
+        bid_order.quantity -= qty_matched;
+        ask_order.quantity -= qty_matched;
+
+        let bid_price = bid_order.price;
+        let ask_price = ask_order.price;
+
+        if bid_order.quantity > 0 {
+            self.bid.insert(bid_order);
+        } else if ask_order.quantity > 0 {
+            self.ask.insert(ask_order);
+        }
+
+        if bid_price >= ask_price {
+            trades.push(Trade {
+                price: trade_price,
+                quantity: qty_matched,
+                party_order_id: party_order_id,
+                counterparty_order_id: counterparty_order_id,
+            });
+        }
+    }
+
+    trades
+}
+```
+
+## Algorithm Breakdown
+
+### 1. Check for Crossing Orders
+
+```rust main.rs:142-149
+while !self.bid.is_empty() && !self.ask.is_empty() {
+    let bid_order = self.bid.last().unwrap();
+    let ask_order = self.ask.first().unwrap();
+
+    if bid_order.price < ask_order.price {
+        // Nothing left to do. No match.
+        break;
+    }
+```
+
+The algorithm continues while:
+- Both bid and ask books have orders
+- Best bid price ≥ best ask price (crossing condition)
+
+<Note>
+  `bid.last()` gets the highest bid price, `ask.first()` gets the lowest ask price due to BTreeSet's natural ordering.
+</Note>
+
+### 2. Pop and Prepare Orders
+
+```rust main.rs:153-154
+let mut bid_order = self.bid.pop_last().unwrap();
+let mut ask_order = self.ask.pop_first().unwrap();
+```
+
+Orders are removed from the books to allow mutation. This is necessary because BTreeSet maintains ordering invariants.
+
+### 3. Calculate Match Quantity
+
+```rust main.rs:156
+let qty_matched = std::cmp::min(bid_order.quantity, ask_order.quantity);
+```
+
+The matched quantity is the minimum of both orders. This handles:
+- **Full fills**: Both orders completely matched
+- **Partial fills**: One order fully matched, the other partially
+
+### 4. Determine Execution Price
+
+```rust main.rs:161-166
+let (trade_price, party_order_id, counterparty_order_id) =
+    if bid_order.id > ask_order.id {
+        (ask_order.price, bid_order.id, ask_order.id)
+    } else {
+        (bid_order.price, ask_order.id, bid_order.id)
+    };
+```
+
+The execution price follows the **liquidity taker gets best price** rule:
+
+<Tabs>
+  <Tab title="Bid is Newer (Taker)">
+    If the bid order came later (higher ID), it's the taker:
+    - Trade executes at the **ask price** (better for the taker)
+    - Bid order is the **party**
+    - Ask order is the **counterparty**
+  </Tab>
+  
+  <Tab title="Ask is Newer (Taker)">
+    If the ask order came later (higher ID), it's the taker:
+    - Trade executes at the **bid price** (better for the taker)
+    - Ask order is the **party**
+    - Bid order is the **counterparty**
+  </Tab>
+</Tabs>
+
+<Note>
+  The **taker** (newer order) gets price improvement, while the **maker** (older order) provides liquidity at their stated price.
+</Note>
+
+### 5. Update Quantities
+
+```rust main.rs:168-169
+bid_order.quantity -= qty_matched;
+ask_order.quantity -= qty_matched;
+```
+
+Both orders have their quantities reduced by the matched amount.
+
+### 6. Reinsert Partial Orders
+
+```rust main.rs:174-178
+if bid_order.quantity > 0 {
+    self.bid.insert(bid_order);
+} else if ask_order.quantity > 0 {
+    self.ask.insert(ask_order);
+}
+```
+
+<Warning>
+  Note the `else if` - only one order can have remaining quantity since we matched the minimum. Fully filled orders are discarded.
+</Warning>
+
+### 7. Create Trade Record
+
+```rust main.rs:180-187
+if bid_price >= ask_price {
+    trades.push(Trade {
+        price: trade_price,
+        quantity: qty_matched,
+        party_order_id: party_order_id,
+        counterparty_order_id: counterparty_order_id,
+    });
+}
+```
+
+A trade record captures:
+- Execution price
+- Quantity traded
+- Both order IDs for audit trail
+
+## Matching Examples
+
+### Example 1: Simple Match
+
+```
+Initial State:
+  Bids: []
+  Asks: []
+
+Action: Submit Buy 100 @ $10.00 (ID: 1)
+  Bids: [#1: 100 @ $10.00]
+  Asks: []
+  Trades: []
+
+Action: Submit Sell 100 @ $9.50 (ID: 2)
+  Bids: []
+  Asks: []
+  Trades: [#2 sold 100 @ $10.00 to #1]
+```
+
+The sell order gets price improvement, executing at $10.00 instead of $9.50.
+
+### Example 2: Partial Fill
+
+```
+Initial State:
+  Bids: [#1: 100 @ $10.00]
+  Asks: []
+
+Action: Submit Sell 30 @ $10.00 (ID: 2)
+  Bids: [#1: 70 @ $10.00]  // Partial fill
+  Asks: []
+  Trades: [#2 sold 30 @ $10.00 to #1]
+```
+
+The bid order is partially filled, with 70 units remaining.
+
+### Example 3: Multiple Price Levels
+
+```
+Initial State:
+  Bids: [#1: 50 @ $10.00, #2: 50 @ $9.90]
+  Asks: []
+
+Action: Submit Sell 100 @ $9.80 (ID: 3)
+  Bids: []
+  Asks: []
+  Trades: [
+    #3 sold 50 @ $10.00 to #1,
+    #3 sold 50 @ $9.90 to #2
+  ]
+```
+
+The sell order matches multiple bids, executing at different prices.
+
+### Example 4: Price-Time Priority
+
+```
+Initial State:
+  Bids: []
+  Asks: [#1: 50 @ $10.00, #2: 50 @ $10.00]
+
+Action: Submit Buy 50 @ $10.00 (ID: 3)
+  Bids: []
+  Asks: [#2: 50 @ $10.00]  // #1 was filled first
+  Trades: [#3 bought 50 @ $10.00 from #1]
+```
+
+Order #1 is filled before #2 due to time priority (lower ID).
+
+## Performance Analysis
+
+### Best Case: O(log n)
+
+No matches occur, only one insertion:
+```
+Submit Buy 100 @ $9.00
+Asks: [Sell 50 @ $10.00]
+→ 1 insertion into BTreeSet
+```
+
+### Average Case: O(m log n)
+
+Where m is the number of matches:
+```
+Submit Sell 100 @ $8.00
+Bids: [
+  Buy 30 @ $10.00,
+  Buy 40 @ $9.50,
+  Buy 30 @ $9.00
+]
+→ 1 insertion + 3 pops + 0 reinserts = O(4 log n)
+```
+
+### Worst Case: O(n log n)
+
+One order matches the entire opposite book:
+```
+Submit Sell 1000 @ $1.00
+Bids: [100 Buy orders @ various prices]
+→ 1 insertion + 100 pops = O(101 log n)
+```
+
+<Note>
+  In practice, large orders matching many levels are rare. Most operations are O(log n) or O(few × log n).
+</Note>
+
+## Price Improvement
+
+The algorithm provides automatic price improvement:
+
+<CardGroup cols={2}>
+  <Card title="Makers" icon="hand-holding-dollar">
+    Passive orders that add liquidity get their stated price or better
+  </Card>
+  
+  <Card title="Takers" icon="bolt">
+    Aggressive orders that remove liquidity always get the best available price
+  </Card>
+</CardGroup>
+
+This incentivizes liquidity provision while ensuring fair execution.
+
+## Edge Cases Handled
+
+<AccordionGroup>
+  <Accordion title="Exact Price Match">
+    When bid price equals ask price, orders match at that price with time priority determining which gets filled first.
+  </Accordion>
+  
+  <Accordion title="Zero Quantity Orders">
+    Fully filled orders are automatically removed from the book and not reinserted.
+  </Accordion>
+  
+  <Accordion title="Empty Order Books">
+    The algorithm safely handles empty bids or asks without panicking.
+  </Accordion>
+  
+  <Accordion title="Single Unit Matches">
+    Works correctly even with quantity = 1 on both sides.
+  </Accordion>
+</AccordionGroup>
+
+## Summary
+
+The matching algorithm implements industry-standard price-time priority with:
+
+<Check>O(log n) performance for typical operations</Check>
+<Check>Automatic price improvement for takers</Check>
+<Check>Fair execution through time priority</Check>
+<Check>Support for partial fills and multiple price levels</Check>
+<Check>Clean separation between order management and matching logic</Check>
+
+This design balances performance, correctness, and simplicity effectively.

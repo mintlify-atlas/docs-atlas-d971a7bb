@@ -1,0 +1,390 @@
+---
+title: "Usage Guide"
+description: "How to run the order book engine and submit orders"
+---
+
+## Prerequisites
+
+Ensure you have Rust installed on your system:
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+<Note>
+  The project requires Rust edition 2021 or later.
+</Note>
+
+## Dependencies
+
+The order book engine uses a single external dependency:
+
+```toml Cargo.toml
+[dependencies]
+rust_decimal = "1.32"
+```
+
+- **rust_decimal**: Provides arbitrary-precision decimal arithmetic, essential for accurate financial calculations without floating-point errors.
+
+## Running the Program
+
+Navigate to the project directory and run:
+
+```bash
+cargo run
+```
+
+You'll see the following prompt:
+
+```
+Enter buy and sell orders. Ex: 10.0050 100 buy
+```
+
+The program is now ready to accept orders via standard input.
+
+## Order Format
+
+Orders follow a simple space-separated format:
+
+```
+<price> <quantity> <side>
+```
+
+### Parameters
+
+| Parameter | Type | Description | Example |
+|-----------|------|-------------|--------|
+| **price** | Decimal | Order price (must be positive) | `10.0050`, `99.99` |
+| **quantity** | Integer | Number of units (must be positive) | `100`, `500` |
+| **side** | String | `buy` or `sell` (case-insensitive) | `buy`, `SELL` |
+
+<Warning>
+  The price must be greater than zero. Attempting to submit an order with zero or negative price will cause a panic.
+</Warning>
+
+## Example Session
+
+Here's a complete interactive session demonstrating various order types and matching scenarios:
+
+### Scenario 1: Orders Don't Match
+
+```bash
+10.0050 100 buy
+```
+
+**Output:**
+```
+Submitting order: Order { id: 1, price: 10.0050, quantity: 100, side: Buy }
+```
+
+No trades occur because there are no sell orders.
+
+```bash
+11.0050 100 sell
+```
+
+**Output:**
+```
+Submitting order: Order { id: 2, price: 11.0050, quantity: 100, side: Sell }
+```
+
+Still no trades - the ask price ($11.0050) is higher than the bid price ($10.0050).
+
+### Scenario 2: Full Match
+
+```bash
+10.0050 100 buy
+```
+
+**Output:**
+```
+Submitting order: Order { id: 1, price: 10.0050, quantity: 100, side: Buy }
+```
+
+Then submit a matching sell order:
+
+```bash
+9.5000 100 sell
+```
+
+**Output:**
+```
+Submitting order: Order { id: 2, price: 9.5000, quantity: 100, side: Sell }
+--- TRADES ---
+TRADE: Trade { price: 10.0050, quantity: 100, party_order_id: 2, counterparty_order_id: 1 }
+```
+
+<Note>
+  The trade executes at $10.0050 (the bid price) because the sell order came later and is the "taker". The seller gets price improvement!
+</Note>
+
+### Scenario 3: Partial Fill
+
+```bash
+10.0000 100 buy
+```
+
+**Output:**
+```
+Submitting order: Order { id: 1, price: 10.0000, quantity: 100, side: Buy }
+```
+
+Submit a smaller sell order:
+
+```bash
+10.0000 30 sell
+```
+
+**Output:**
+```
+Submitting order: Order { id: 2, price: 10.0000, quantity: 30, side: Sell }
+--- TRADES ---
+TRADE: Trade { price: 10.0000, quantity: 30, party_order_id: 2, counterparty_order_id: 1 }
+```
+
+The buy order still has 70 units remaining in the order book. Submit another sell:
+
+```bash
+10.0000 50 sell
+```
+
+**Output:**
+```
+Submitting order: Order { id: 3, price: 10.0000, quantity: 50, side: Sell }
+--- TRADES ---
+TRADE: Trade { price: 10.0000, quantity: 50, party_order_id: 3, counterparty_order_id: 1 }
+```
+
+Now the original buy order has only 20 units left.
+
+### Scenario 4: Multiple Price Levels
+
+```bash
+10.00 50 buy
+9.90 50 buy
+```
+
+**Output:**
+```
+Submitting order: Order { id: 1, price: 10.00, quantity: 50, side: Buy }
+
+Submitting order: Order { id: 2, price: 9.90, quantity: 50, side: Buy }
+```
+
+Now submit a large sell order that crosses both bids:
+
+```bash
+9.80 100 sell
+```
+
+**Output:**
+```
+Submitting order: Order { id: 3, price: 9.80, quantity: 100, side: Sell }
+--- TRADES ---
+TRADE: Trade { price: 10.00, quantity: 50, party_order_id: 3, counterparty_order_id: 1 }
+TRADE: Trade { price: 9.90, quantity: 50, party_order_id: 3, counterparty_order_id: 2 }
+```
+
+The sell order matches both bids, executing at their respective prices (best prices first).
+
+## Order Parsing
+
+The engine includes robust order parsing with error handling:
+
+```rust main.rs:43-64
+impl FromStr for Order {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let parts = s.splitn(3, ' ').collect::<Vec<_>>();
+        if parts.len() != 3 {
+            return Err(format!(
+                "Invalid format. Expected <price> <quantity> <side>. Got: {}",
+                s
+            ));
+        }
+        let price = parts[0]
+            .parse::<Price>()
+            .map_err(|_| "Invalid price".to_string())?;
+        let quantity = parts[1]
+            .parse::<Quantity>()
+            .map_err(|_| "Invalid quantity".to_string())?;
+        let side = parts[2]
+            .parse::<Side>()
+            .map_err(|_| "Invalid side".to_string())?;
+        Ok(Self::new(price, quantity, side))
+    }
+}
+```
+
+### Invalid Order Examples
+
+<Tabs>
+  <Tab title="Missing Parameters">
+    ```bash
+    10.00 100
+    ```
+    **Error:**
+    ```
+    Error parsing order: Invalid format. Expected <price> <quantity> <side>. Got: 10.00 100
+    Expected format: <price> <quantity> <buy|sell>
+    ```
+  </Tab>
+  
+  <Tab title="Invalid Price">
+    ```bash
+    abc 100 buy
+    ```
+    **Error:**
+    ```
+    Error parsing order: Invalid price. Expected format: <price> <quantity> <buy|sell>
+    ```
+  </Tab>
+  
+  <Tab title="Invalid Quantity">
+    ```bash
+    10.00 xyz sell
+    ```
+    **Error:**
+    ```
+    Error parsing order: Invalid quantity. Expected format: <price> <quantity> <buy|sell>
+    ```
+  </Tab>
+  
+  <Tab title="Invalid Side">
+    ```bash
+    10.00 100 long
+    ```
+    **Error:**
+    ```
+    Error parsing order: Invalid side. Expected format: <price> <quantity> <buy|sell>
+    ```
+  </Tab>
+</Tabs>
+
+## Programmatic Usage
+
+You can also use the engine programmatically in your own Rust code:
+
+```rust
+use order_book::{MatchingEngine, Order, Side};
+use rust_decimal::Decimal;
+
+fn main() {
+    let mut engine = MatchingEngine::new();
+    
+    // Create and submit a buy order
+    let buy_order = Order::new(
+        "10.50".parse::<Decimal>().unwrap(),
+        100,
+        Side::Buy
+    );
+    let trades = engine.submit_order(buy_order);
+    
+    // Create and submit a sell order
+    let sell_order = Order::new(
+        "10.40".parse::<Decimal>().unwrap(),
+        50,
+        Side::Sell
+    );
+    let trades = engine.submit_order(sell_order);
+    
+    // Process trades
+    for trade in trades {
+        println!("Executed: {} @ {}", trade.quantity, trade.price);
+    }
+}
+```
+
+<Note>
+  When using the engine programmatically, remember that order IDs are automatically generated and increment globally.
+</Note>
+
+## Output Format
+
+### Order Confirmation
+
+```
+Submitting order: Order { id: 1, price: 10.0050, quantity: 100, side: Buy }
+```
+
+- **id**: Auto-generated unique identifier
+- **price**: Decimal price
+- **quantity**: Number of units
+- **side**: Buy or Sell
+
+### Trade Notification
+
+```
+--- TRADES ---
+TRADE: Trade { price: 10.0050, quantity: 100, party_order_id: 2, counterparty_order_id: 1 }
+```
+
+- **price**: Execution price
+- **quantity**: Amount traded
+- **party_order_id**: The order that triggered the trade (taker)
+- **counterparty_order_id**: The resting order (maker)
+
+## Tips for Testing
+
+<AccordionGroup>
+  <Accordion title="Test Price-Time Priority">
+    Submit multiple orders at the same price and observe which fills first:
+    ```
+    10.00 50 sell
+    10.00 50 sell
+    10.00 100 buy
+    ```
+    The first sell order (lower ID) will fill first.
+  </Accordion>
+  
+  <Accordion title="Test Partial Fills">
+    Submit a large order followed by smaller matching orders:
+    ```
+    10.00 1000 buy
+    10.00 100 sell
+    10.00 200 sell
+    ```
+    Watch the buy order get filled incrementally.
+  </Accordion>
+  
+  <Accordion title="Test Price Improvement">
+    Submit aggressive orders that cross the spread:
+    ```
+    10.00 100 buy
+    9.50 100 sell
+    ```
+    The sell executes at $10.00, not $9.50.
+  </Accordion>
+  
+  <Accordion title="Test Multiple Levels">
+    Build a deep order book:
+    ```
+    10.00 100 buy
+    9.90 100 buy
+    9.80 100 buy
+    9.70 300 sell
+    ```
+    The sell will match all three bids.
+  </Accordion>
+</AccordionGroup>
+
+## Exiting the Program
+
+To stop the program, send an EOF signal:
+
+- **Linux/Mac**: Press `Ctrl+D`
+- **Windows**: Press `Ctrl+Z` then `Enter`
+
+The program will gracefully terminate.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Testing" href="/order-book/testing">
+    Explore the comprehensive test suite
+  </Card>
+  
+  <Card title="Matching Algorithm" href="/order-book/matching-algorithm">
+    Understand how trades are executed
+  </Card>
+</CardGroup>

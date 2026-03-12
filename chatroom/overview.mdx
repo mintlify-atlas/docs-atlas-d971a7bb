@@ -1,0 +1,86 @@
+---
+title: "Chatroom Server Overview"
+description: "High-level overview of the async chatroom server implementation"
+---
+
+## Introduction
+
+The Rust chatroom server is an async, multi-client trading server that allows users to buy and sell produce items. Built with Tokio, it demonstrates modern async Rust patterns for handling concurrent connections and message broadcasting.
+
+## What It Does
+
+The server implements a produce trading system where:
+- Multiple clients can connect simultaneously
+- Clients can place BUY or SELL orders for produce items (apples, pears, tomatoes, potatoes, onions)
+- Orders are matched automatically using an order book system
+- All clients receive trade notifications when orders match
+- Each client receives a unique identifier upon connection
+
+## Key Features
+
+<CardGroup cols={2}>
+  <Card title="Async Architecture" icon="bolt">
+    Built on Tokio for high-performance async I/O operations
+  </Card>
+  <Card title="Order Matching" icon="arrow-right-arrow-left">
+    Automatic order matching using a simple order book
+  </Card>
+  <Card title="Message Broadcasting" icon="tower-broadcast">
+    Real-time trade notifications to all connected clients
+  </Card>
+  <Card title="Multiple Implementations" icon="code-branch">
+    Both async (Tokio) and single-threaded versions available
+  </Card>
+</CardGroup>
+
+## Technologies Used
+
+- **Tokio**: Async runtime for handling concurrent operations
+- **Rust**: Systems programming language ensuring memory safety
+- **TCP Sockets**: Low-level networking for client connections
+- **mpsc/broadcast channels**: Message passing between tasks
+
+## Message Protocol
+
+The server uses a simple text-based protocol:
+
+```bash
+# Client connects and receives login
+LOGIN:2294
+
+# Client places a buy order
+BUY:APPLES
+ACK:APPLES
+
+# When a matching sell order arrives, both clients see:
+TRADE:APPLES
+```
+
+## Project Structure
+
+```
+chat/
+├── src/
+│   ├── server.rs           # Async Tokio implementation
+│   ├── sync_server.rs      # Single-threaded implementation
+│   ├── chat.rs             # Order book and matching logic
+│   ├── client.rs           # Client connection handler
+│   └── types.rs            # Type definitions and message formats
+├── Cargo.toml
+└── README.md
+```
+
+<Note>
+  The project includes both async and single-threaded implementations to demonstrate different concurrency approaches in Rust.
+</Note>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Architecture" icon="diagram-project" href="/chatroom/architecture">
+    Learn about system components and message flow
+  </Card>
+  <Card title="Usage Guide" icon="terminal" href="/chatroom/usage">
+    Run the server and connect clients
+  </Card>
+</CardGroup>

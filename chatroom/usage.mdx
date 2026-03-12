@@ -1,0 +1,499 @@
+---
+title: "Usage Guide"
+description: "How to run the server and connect clients"
+---
+
+## Prerequisites
+
+Ensure you have Rust and Cargo installed:
+
+```bash
+rustc --version
+cargo --version
+```
+
+<Note>
+  If you don't have Rust installed, visit [rustup.rs](https://rustup.rs) to install it.
+</Note>
+
+## Project Structure
+
+```
+chat/
+├── src/
+│   ├── server.rs           # Async Tokio server (main)
+│   ├── sync_server.rs      # Single-threaded server
+│   ├── chat.rs             # Order book logic
+│   ├── client.rs           # Client connection handler
+│   └── types.rs            # Type definitions
+├── Cargo.toml              # Dependencies and binary definitions
+└── README.md
+```
+
+## Building the Project
+
+From the `chat/` directory:
+
+```bash
+cargo build --release
+```
+
+This compiles both server implementations:
+- `target/release/server` (async)
+- `target/release/sync-server` (single-threaded)
+
+## Running the Async Server
+
+<Tabs>
+  <Tab title="Using Cargo">
+    ```bash
+    cargo run --bin server
+    ```
+  </Tab>
+  
+  <Tab title="Using Shell Script">
+    ```bash
+    ./server.sh
+    ```
+  </Tab>
+  
+  <Tab title="Direct Binary">
+    ```bash
+    ./target/release/server
+    ```
+  </Tab>
+</Tabs>
+
+**Expected Output:**
+
+```
+listening on port 8888
+```
+
+The server is now ready to accept connections on `localhost:8888`.
+
+## Running the Single-Threaded Server
+
+```bash
+cargo run --bin sync-server
+```
+
+<Warning>
+  Only run one server at a time - both bind to port 8888.
+</Warning>
+
+## Connecting Clients
+
+Use `nc` (netcat) to connect as a client:
+
+```bash
+nc localhost 8888
+```
+
+### Connection Flow
+
+<Steps>
+  <Step title="Connect">
+    Client establishes TCP connection to server
+    
+    ```bash
+    nc localhost 8888
+    ```
+  </Step>
+  
+  <Step title="Receive Login">
+    Server assigns ID and sends login message
+    
+    ```
+    LOGIN:2294
+    ```
+  </Step>
+  
+  <Step title="Place Order">
+    Client sends BUY or SELL command
+    
+    ```
+    BUY:APPLES
+    ```
+  </Step>
+  
+  <Step title="Receive Acknowledgment">
+    Server confirms order received
+    
+    ```
+    ACK:APPLES
+    ```
+  </Step>
+  
+  <Step title="Receive Trades">
+    When orders match, all clients see trade notification
+    
+    ```
+    TRADE:APPLES
+    ```
+  </Step>
+</Steps>
+
+## Full Example Session
+
+### Terminal 1: Server
+
+```bash
+$ cargo run --bin server
+listening on port 8888
+connected 127.0.0.1 8888
+connected 127.0.0.1 8888
+```
+
+### Terminal 2: Client 1
+
+```bash
+$ nc localhost 8888
+LOGIN:2294
+BUY:APPLES
+ACK:APPLES
+TRADE:APPLES
+```
+
+### Terminal 3: Client 2
+
+```bash
+$ nc localhost 8888
+LOGIN:2295
+SELL:APPLES
+ACK:APPLES
+TRADE:APPLES
+```
+
+<Note>
+  Both clients receive the `TRADE:APPLES` message when the buy and sell orders match.
+</Note>
+
+## Protocol Reference
+
+### Client Commands
+
+<Tabs>
+  <Tab title="BUY">
+    Place a buy order for produce
+    
+    ```
+    BUY:<PRODUCE>
+    ```
+    
+    **Valid Produce:**
+    - APPLES
+    - PEARS
+    - TOMATOES
+    - POTATOES
+    - ONIONS
+    
+    **Example:**
+    ```
+    BUY:TOMATOES
+    ```
+  </Tab>
+  
+  <Tab title="SELL">
+    Place a sell order for produce
+    
+    ```
+    SELL:<PRODUCE>
+    ```
+    
+    **Example:**
+    ```
+    SELL:POTATOES
+    ```
+  </Tab>
+</Tabs>
+
+### Server Messages
+
+<CodeGroup>
+```text LOGIN
+LOGIN:<client_id>
+
+Sent when client connects
+Example: LOGIN:2294
+```
+
+```text ACK
+ACK:<produce>
+
+Acknowledges order received
+Example: ACK:APPLES
+```
+
+```text TRADE
+TRADE:<produce>
+
+Broadcast when orders match
+Example: TRADE:PEARS
+```
+
+```text ERROR
+ERROR:<message>
+
+Sent on invalid command
+Example: ERROR:Invalid good: BANANAS
+```
+</CodeGroup>
+
+## Order Matching Example
+
+### Scenario: Two clients trading apples
+
+```bash
+# Client 1 places buy order
+BUY:APPLES
+ACK:APPLES
+# ... waiting for seller ...
+
+# Client 2 places sell order
+SELL:APPLES
+ACK:APPLES
+
+# Both clients see:
+TRADE:APPLES
+```
+
+### How Matching Works
+
+<Steps>
+  <Step title="First Order">
+    Client 1 sends `BUY:APPLES` - added to order book
+  </Step>
+  
+  <Step title="No Match">
+    Order book: `[Buy]` - no sell order to match
+  </Step>
+  
+  <Step title="Opposite Order">
+    Client 2 sends `SELL:APPLES`
+  </Step>
+  
+  <Step title="Match Found">
+    Order book has `[Buy]` at front - MATCH!
+  </Step>
+  
+  <Step title="Execute Trade">
+    Remove buy order, broadcast `TRADE:APPLES` to all clients
+  </Step>
+</Steps>
+
+## Multiple Produce Trading
+
+```bash
+# Terminal 1
+$ nc localhost 8888
+LOGIN:3001
+BUY:APPLES
+ACK:APPLES
+BUY:PEARS
+ACK:PEARS
+SELL:TOMATOES
+ACK:TOMATOES
+
+# Terminal 2
+$ nc localhost 8888
+LOGIN:3002
+SELL:APPLES
+ACK:APPLES
+TRADE:APPLES      # <- Both see this
+BUY:TOMATOES
+ACK:TOMATOES
+TRADE:TOMATOES    # <- Both see this
+```
+
+Each produce item has its own independent order book.
+
+## Error Handling
+
+### Invalid Produce
+
+```bash
+BUY:BANANAS
+ERROR:Invalid good: BANANAS
+```
+
+### Invalid Command
+
+```bash
+TRADE:APPLES
+ERROR:Invalid action: TRADE
+```
+
+### Invalid Format
+
+```bash
+BUY
+ERROR:Invalid message. BUY:<good> or SELL:<good> required.
+```
+
+## Testing Multiple Clients
+
+Open multiple terminals to simulate multiple traders:
+
+```bash
+# Terminal 1: Server
+cargo run --bin server
+
+# Terminal 2: Alice (buyer)
+nc localhost 8888
+# LOGIN:4523
+BUY:APPLES
+BUY:PEARS
+
+# Terminal 3: Bob (seller)
+nc localhost 8888
+# LOGIN:4524
+SELL:APPLES
+# Both Alice and Bob see: TRADE:APPLES
+
+# Terminal 4: Charlie (buyer)
+nc localhost 8888
+# LOGIN:4525
+BUY:PEARS
+# Alice and Charlie see: TRADE:PEARS
+```
+
+## Running Tests
+
+The project includes integration tests:
+
+```bash
+cargo test
+```
+
+This runs the test suite in `src/server.rs:117` which:
+- Starts a test server
+- Connects two clients
+- Sends messages
+- Verifies broadcasts
+
+<Warning>
+  Tests use port 8888 - ensure no server is already running.
+</Warning>
+
+## Configuration
+
+### Changing the Port
+
+Edit the server address in `src/server.rs:64`:
+
+```rust src/server.rs:64
+#[tokio::main]
+async fn main() {
+    let addr = "127.0.0.1:9999";  // Change port here
+    Server::start_server(addr).await;
+}
+```
+
+Then rebuild:
+
+```bash
+cargo build --release
+```
+
+### Channel Capacities
+
+Adjust channel buffer sizes in `src/server.rs:17`:
+
+```rust src/server.rs:17
+let (client_msg_producer, client_msg_receiver) = mpsc::channel(512);  // Default: 256
+let (chat_msg_producer, _chat_msg_receiver) = broadcast::channel(512);
+```
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Address already in use">
+    **Error:** `Couldn't establish connection to socket`
+    
+    **Solution:** Another process is using port 8888
+    
+    ```bash
+    # Find process using port 8888
+    lsof -i :8888
+    
+    # Kill it
+    kill -9 <PID>
+    ```
+  </Accordion>
+  
+  <Accordion title="Connection refused">
+    **Error:** `nc: connect to localhost port 8888 (tcp) failed: Connection refused`
+    
+    **Solution:** Server not running
+    
+    ```bash
+    cargo run --bin server
+    ```
+  </Accordion>
+  
+  <Accordion title="Client disconnects immediately">
+    **Cause:** Server may have crashed or client sent invalid data
+    
+    **Solution:** Check server logs, ensure proper message format
+  </Accordion>
+  
+  <Accordion title="Messages not appearing">
+    **Cause:** Need to press Enter after typing command
+    
+    **Solution:** Commands are line-based - press Enter to send
+  </Accordion>
+</AccordionGroup>
+
+## Advanced Usage
+
+### Scripting Client Interactions
+
+Create a script to automate trading:
+
+```bash test-trades.sh
+#!/bin/bash
+
+# Connect and place orders
+(
+  sleep 1
+  echo "BUY:APPLES"
+  echo "BUY:PEARS"
+  sleep 2
+  echo "SELL:TOMATOES"
+  sleep 5
+) | nc localhost 8888
+```
+
+Run it:
+
+```bash
+chmod +x test-trades.sh
+./test-trades.sh
+```
+
+### Monitoring with Multiple Windows
+
+Use tmux or screen to manage multiple clients:
+
+```bash
+# Create tmux session
+tmux new-session -s trading
+
+# Split window
+Ctrl+b %    # Vertical split
+Ctrl+b "    # Horizontal split
+
+# Run server in one pane, clients in others
+```
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Architecture" icon="diagram-project" href="/chatroom/architecture">
+    Understand the system design
+  </Card>
+  <Card title="Async Implementation" icon="bolt" href="/chatroom/async-implementation">
+    Deep dive into Tokio code
+  </Card>
+</CardGroup>

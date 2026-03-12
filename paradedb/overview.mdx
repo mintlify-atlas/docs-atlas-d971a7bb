@@ -1,0 +1,121 @@
+---
+title: ParadeDB Search Overview
+description: Full-text search demonstration using ParadeDB's BM25 index for article search
+---
+
+## Introduction
+
+This Rust application demonstrates **ParadeDB's full-text search capabilities** through a practical article search system. ParadeDB is a PostgreSQL extension that provides advanced search functionality with BM25 ranking, making it ideal for content-heavy applications.
+
+<Note>
+  ParadeDB extends PostgreSQL with powerful full-text search features without requiring separate search infrastructure like Elasticsearch.
+</Note>
+
+## What is ParadeDB?
+
+ParadeDB is a PostgreSQL extension that adds:
+- **BM25 ranking algorithm** for relevance-based search
+- **Full-text search operators** for natural language queries
+- **Built-in scoring** to rank search results by relevance
+- Native PostgreSQL integration with ACID guarantees
+
+## Demo Features
+
+This demonstration showcases:
+
+<CardGroup cols={2}>
+  <Card title="Article Indexing" icon="database">
+    Load and index article content from JSON files into PostgreSQL with full-text search capabilities
+  </Card>
+  <Card title="BM25 Search" icon="magnifying-glass">
+    Search across article titles and content using ParadeDB's BM25 index with relevance scoring
+  </Card>
+  <Card title="Rust PostgreSQL Client" icon="code">
+    Demonstrates database connection patterns and query execution in Rust
+  </Card>
+  <Card title="CLI Interface" icon="terminal">
+    Command-line interface built with Clap for updating and searching articles
+  </Card>
+</CardGroup>
+
+## Project Structure
+
+```
+paradedb/
+├── src/
+│   ├── main.rs      # CLI entry point and command handlers
+│   ├── db.rs        # Database connection and operations
+│   └── fetcher.rs   # Article data models and JSON parsing
+├── data/
+│   └── sample_articles.json  # Sample article data
+├── docker-compose.yml        # ParadeDB container setup
+└── Cargo.toml               # Rust dependencies
+```
+
+## Key Technologies
+
+<AccordionGroup>
+  <Accordion title="ParadeDB">
+    PostgreSQL extension providing full-text search with BM25 ranking. Runs as a Docker container based on the official PostgreSQL image.
+  </Accordion>
+  
+  <Accordion title="Rust Postgres Client">
+    The `postgres` crate provides synchronous PostgreSQL client functionality with type-safe queries and connection pooling.
+  </Accordion>
+  
+  <Accordion title="Clap Parser">
+    Command-line argument parser that generates a robust CLI with subcommands, help text, and validation.
+  </Accordion>
+  
+  <Accordion title="Serde JSON">
+    Serialization/deserialization framework for reading article data from JSON files with strong typing.
+  </Accordion>
+</AccordionGroup>
+
+## Use Cases
+
+This pattern is suitable for:
+
+- Content management systems requiring article search
+- Knowledge bases and documentation platforms
+- News aggregators with text search
+- Any application needing full-text search without external dependencies
+
+## Next Steps
+
+<Steps>
+  <Step title="Setup Environment">
+    Configure Docker and initialize the ParadeDB database
+    
+    [View Setup Guide →](/paradedb/setup)
+  </Step>
+  
+  <Step title="Understand Architecture">
+    Learn about the database schema and component design
+    
+    [View Architecture →](/paradedb/architecture)
+  </Step>
+  
+  <Step title="Run Examples">
+    Execute update and search commands with real queries
+    
+    [View Usage Guide →](/paradedb/usage)
+  </Step>
+</Steps>
+
+## Quick Start
+
+```bash
+# Start ParadeDB container
+docker-compose up -d
+
+# Load sample articles
+cargo run -- update
+
+# Search for articles about "quantum computing"
+cargo run -- search quantum computing
+```
+
+<Warning>
+  The database is initialized on first run. Make sure ParadeDB is running before executing commands.
+</Warning>

@@ -1,0 +1,268 @@
+---
+title: Prerequisites
+description: System requirements and setup instructions for running the Rust examples
+---
+
+Before you can run these Rust examples, you'll need to set up your development environment with the required tools and dependencies. This guide will walk you through installing everything you need.
+
+## System Requirements
+
+<Steps>
+  <Step title="Rust 1.70 or Higher">
+    All examples in this repository require Rust 1.70 or higher. The projects use Rust edition 2021 and modern async features.
+
+    ### Installing Rust
+
+    The recommended way to install Rust is through `rustup`, the official Rust toolchain installer:
+
+    <CodeGroup>
+    ```bash macOS/Linux
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+    ```
+
+    ```powershell Windows
+    # Download and run rustup-init.exe from https://rustup.rs
+    ```
+    </CodeGroup>
+
+    After installation, verify your Rust version:
+
+    ```bash
+    rustc --version
+    cargo --version
+    ```
+
+    ### Updating Rust
+
+    If you already have Rust installed but need to update to a newer version:
+
+    ```bash
+    rustup update
+    ```
+
+    <Note>
+    The examples require Rust edition 2021, which is available in Rust 1.56 and later. However, we recommend Rust 1.70+ for the best compatibility with all dependencies.
+    </Note>
+  </Step>
+
+  <Step title="Docker (Required for ParadeDB Example)">
+    The ParadeDB example demonstrates full-text search capabilities using PostgreSQL. It requires Docker to run the ParadeDB container.
+
+    ### Installing Docker
+
+    <Tabs>
+      <Tab title="macOS">
+        Download and install [Docker Desktop for Mac](https://docs.docker.com/desktop/install/mac-install/)
+
+        After installation, verify Docker is running:
+        ```bash
+        docker --version
+        docker compose version
+        ```
+      </Tab>
+
+      <Tab title="Linux">
+        Install Docker Engine using your distribution's package manager:
+
+        ```bash Ubuntu/Debian
+        # Update package index
+        sudo apt-get update
+
+        # Install Docker
+        sudo apt-get install docker.io docker-compose-plugin
+
+        # Add your user to the docker group
+        sudo usermod -aG docker $USER
+        ```
+
+        ```bash Fedora
+        sudo dnf install docker docker-compose-plugin
+        sudo systemctl start docker
+        sudo systemctl enable docker
+        ```
+
+        Verify installation:
+        ```bash
+        docker --version
+        docker compose version
+        ```
+      </Tab>
+
+      <Tab title="Windows">
+        Download and install [Docker Desktop for Windows](https://docs.docker.com/desktop/install/windows-install/)
+
+        Docker Desktop requires WSL 2. Follow the installation wizard to set up WSL 2 if needed.
+
+        After installation, verify Docker is running:
+        ```powershell
+        docker --version
+        docker compose version
+        ```
+      </Tab>
+    </Tabs>
+
+    <Note>
+    Docker is only required if you plan to run the ParadeDB example. The chat server and order book examples can run without Docker.
+    </Note>
+
+    ### ParadeDB Container Details
+
+    The ParadeDB example uses the following Docker configuration:
+    - **Image**: `paradedb/paradedb:latest`
+    - **Port**: 5433 (mapped from container's 5432)
+    - **Database**: `parade`
+    - **User**: `parade` / Password: `parade123`
+
+    The container will automatically create the necessary database and user when started via `docker-compose up -d`.
+  </Step>
+
+  <Step title="Basic Rust Knowledge">
+    These examples assume you have basic familiarity with Rust programming concepts:
+
+    ### Required Concepts
+
+    - **Ownership and Borrowing**: Understanding how Rust manages memory
+    - **Error Handling**: Working with `Result<T, E>` and the `?` operator
+    - **Traits**: Basic trait usage and implementations
+    - **Modules**: Organizing code across multiple files
+
+    ### Recommended Concepts
+
+    The examples demonstrate more advanced patterns that would be helpful to understand:
+
+    - **Async Programming**: The chat server uses `tokio` for async I/O
+    - **Generics**: Used throughout for type-safe abstractions
+    - **Pattern Matching**: Extensively used for control flow
+    - **Collections**: Working with `Vec`, `BTreeSet`, and other standard collections
+
+    <Accordion title="Learning Resources">
+      If you're new to Rust or need a refresher on these concepts:
+
+      - [The Rust Programming Language (The Book)](https://doc.rust-lang.org/book/) - Official comprehensive guide
+      - [Rust by Example](https://doc.rust-lang.org/rust-by-example/) - Learn Rust through examples
+      - [Asynchronous Programming in Rust](https://rust-lang.github.io/async-book/) - Guide to async Rust
+      - [Tokio Tutorial](https://tokio.rs/tokio/tutorial) - Learn the tokio async runtime
+    </Accordion>
+  </Step>
+</Steps>
+
+## Key Dependencies
+
+The examples use several important Rust crates. These will be automatically downloaded when you run `cargo build`, but here's what each project uses:
+
+### Chat Server (`chatroom`)
+
+- **tokio** (v1): Async runtime for concurrent connections
+- **serde** / **serde_json**: JSON serialization for messages
+- **futures**: Async utilities and combinators
+- **rand**: Random number generation for client IDs
+
+### Order Book (`order_book`)
+
+- **rust_decimal** (v1.32): Precise decimal arithmetic for pricing
+
+<Note>
+The order book uses minimal dependencies intentionally, demonstrating efficient Rust algorithms with the standard library.
+</Note>
+
+### ParadeDB Example (`paradedb`)
+
+- **postgres** (v0.19): PostgreSQL client library
+- **postgres-types**: Type conversions for PostgreSQL
+- **serde** / **serde_json**: JSON serialization
+- **chrono**: Date and time handling
+- **uuid**: Unique identifier generation
+- **clap** (v4): Command-line argument parsing
+- **thiserror**: Error handling utilities
+
+## Verifying Your Setup
+
+After installing the prerequisites, verify everything is working:
+
+<Steps>
+  <Step title="Clone and Navigate">
+    ```bash
+    # Navigate to the source directory
+    cd workspace/source
+    ```
+  </Step>
+
+  <Step title="Test Order Book">
+    The simplest example to test first:
+    ```bash
+    cd order_book
+    cargo build
+    cargo test
+    ```
+
+    You should see all tests pass and the build complete successfully.
+  </Step>
+
+  <Step title="Test Chat Server">
+    ```bash
+    cd ../chat
+    cargo build --bin server
+    ```
+
+    This will download tokio and other async dependencies, then compile the chat server.
+  </Step>
+
+  <Step title="Test ParadeDB (Optional)">
+    If you have Docker installed:
+    ```bash
+    cd ../paradedb
+    docker compose up -d
+    cargo build
+    ```
+
+    Wait for the ParadeDB container to be healthy before running the application.
+  </Step>
+</Steps>
+
+## Common Issues
+
+<AccordionGroup>
+  <Accordion title="Rust version too old">
+    **Error**: `error: package requires rustc 1.70 or newer`
+
+    **Solution**: Update Rust with `rustup update`
+  </Accordion>
+
+  <Accordion title="Docker daemon not running">
+    **Error**: `Cannot connect to the Docker daemon`
+
+    **Solution**: 
+    - On macOS/Windows: Start Docker Desktop
+    - On Linux: `sudo systemctl start docker`
+  </Accordion>
+
+  <Accordion title="Port 5433 already in use">
+    **Error**: `Bind for 0.0.0.0:5433 failed: port is already allocated`
+
+    **Solution**: Either stop the service using port 5433, or modify the port mapping in `docker-compose.yml`:
+    ```yaml
+    ports:
+      - "5434:5432"  # Use a different host port
+    ```
+  </Accordion>
+
+  <Accordion title="Slow initial build">
+    **Issue**: First `cargo build` takes a long time
+
+    **Explanation**: This is normal. Cargo is downloading and compiling all dependencies. Subsequent builds will be much faster thanks to Cargo's incremental compilation.
+
+    **Tip**: Use `cargo build --release` for optimized builds when you're ready to run the examples in production mode.
+  </Accordion>
+</AccordionGroup>
+
+## Next Steps
+
+Once you have all prerequisites installed:
+
+1. Explore the [Order Book](/order-book/overview) example for algorithmic trading concepts
+2. Try the [Chat Server](/chatroom/overview) to learn async Rust with tokio
+3. Set up [ParadeDB](/paradedb/overview) to work with full-text search
+
+<Note>
+Each example includes its own documentation with specific running instructions and implementation details.
+</Note>

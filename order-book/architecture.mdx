@@ -1,0 +1,280 @@
+---
+title: "Architecture & Design"
+description: "Design decisions, data structures, and performance analysis of the order book engine"
+---
+
+## Design Philosophy
+
+The order book engine is built around a simple principle: **maximize simplicity while maintaining excellent performance**. This approach makes the codebase easy to understand, maintain, and extend.
+
+## Data Structure: BTreeSet
+
+### Why BTreeSet?
+
+The engine uses Rust's `BTreeSet` to store buy and sell orders. This choice provides several advantages:
+
+<CardGroup cols={2}>
+  <Card title="Automatic Sorting" icon="sort">
+    Orders are automatically sorted by price and time
+  </Card>
+  
+  <Card title="O(log n) Operations" icon="rocket">
+    Efficient insertion, deletion, and lookup
+  </Card>
+  
+  <Card title="No Manual Balancing" icon="balance-scale">
+    Self-balancing tree structure maintained automatically
+  </Card>
+  
+  <Card title="Type Safety" icon="shield">
+    Rust's type system prevents common bugs
+  </Card>
+</CardGroup>
+
+### Order Books Structure
+
+```rust main.rs:108-119
+struct MatchingEngine {
+    bid: BTreeSet<Order>,
+    ask: BTreeSet<Order>,
+}
+
+impl MatchingEngine {
+    fn new() -> Self {
+        Self {
+            bid: BTreeSet::new(),
+            ask: BTreeSet::new(),
+        }
+    }
+}
+```
+
+The engine maintains two separate BTreeSets:
+- **bid**: Buy orders (bids)
+- **ask**: Sell orders (asks/offers)
+
+## Custom Ordering Implementation
+
+### Price-Time Priority
+
+Orders are sorted using a custom `Ord` implementation that ensures correct matching behavior:
+
+```rust main.rs:72-80
+impl PartialOrd for Order {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        if self.price == other.price {
+            // Earlier id should be matched first
+            self.id.partial_cmp(&other.id)
+        } else {
+            self.price.partial_cmp(&other.price)
+        }
+    }
+}
+```
+
+<Steps>
+  <Step title="Price Priority">
+    Orders are first sorted by price (ascending for asks, descending for bids)
+  </Step>
+  
+  <Step title="Time Priority">
+    When prices are equal, earlier orders (lower ID) are matched first
+  </Step>
+</Steps>
+
+### Bid vs Ask Ordering
+
+The BTreeSet naturally sorts in ascending order, which works perfectly for asks (lowest price first). For bids, we want the highest price first, so we use:
+
+```rust main.rs:143-144
+let bid_order = self.bid.last().unwrap();  // Highest bid
+let ask_order = self.ask.first().unwrap(); // Lowest ask
+```
+
+## Type Aliases for Clarity
+
+```rust main.rs:9-11
+type Price = Decimal;
+type Quantity = u64;
+type OrderIdentifier = u64;
+```
+
+<Note>
+  Using `rust_decimal::Decimal` for prices avoids floating-point precision issues that plague financial applications. This ensures exact decimal arithmetic.
+</Note>
+
+## Order ID Generation
+
+The engine uses an atomic counter for thread-safe order ID generation:
+
+```rust main.rs:13
+static NEXT_ORDER_ID: AtomicU64 = AtomicU64::new(1);
+```
+
+Each new order automatically gets a unique, incrementing ID:
+
+```rust main.rs:35
+id: NEXT_ORDER_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+```
+
+This guarantees:
+- **Uniqueness**: No two orders share an ID
+- **Time ordering**: Lower IDs were created earlier
+- **Thread safety**: Safe for concurrent use (future extension)
+
+## Performance Analysis
+
+### Time Complexity
+
+| Operation | Complexity | Explanation |
+|-----------|------------|-------------|
+| Insert Order | O(log n) | BTreeSet insertion |
+| Pop Best Price | O(log n) | BTreeSet pop_first/pop_last |
+| Match Orders | O(m log n) | m matches, each requiring O(log n) ops |
+| Submit Order | O(m log n) | Insert + matching |
+
+### Space Complexity
+
+- **O(n)** where n is the number of active orders in the book
+- Each order stores fixed-size data (id, price, quantity, side)
+
+### Benchmarking Example
+
+For 10,000 active orders:
+- Insert: ~13-14 comparisons (log₂ 10000 ≈ 13.3)
+- Pop: ~13-14 comparisons
+- Total per order: ~26-28 operations
+
+<Note>
+  With modern CPUs, this translates to microsecond-level latencies for order processing.
+</Note>
+
+## Alternative Approaches
+
+### Vector-Based Price Levels (Nasdaq Approach)
+
+```text
+Pros:
+- O(1) access to specific price levels
+- Faster for high-frequency trading
+- Better cache locality
+
+Cons:
+- More complex implementation
+- Requires knowing price tick size
+- Memory overhead for empty price levels
+```
+
+### Doubly Linked List with Price Pointers
+
+```text
+Pros:
+- O(1) insertion at current price level
+- O(1) removal of filled orders
+- Excellent for order book updates
+
+Cons:
+- Complex pointer management
+- Harder to implement correctly
+- More prone to bugs
+```
+
+### Current BTreeSet Approach
+
+```text
+Pros:
+- Simple and easy to understand
+- Self-balancing and automatic sorting
+- Good performance for most use cases
+- Rust standard library support
+
+Cons:
+- O(log n) vs O(1) for some operations
+- Less optimal for extreme high-frequency scenarios
+```
+
+<Warning>
+  The BTreeSet approach is a deliberate trade-off favoring **code simplicity and maintainability** over maximum performance. For most applications, O(log n) is more than sufficient.
+</Warning>
+
+## Design Decisions
+
+### Immutability and Re-insertion
+
+When matching orders, the engine:
+
+1. Pops both orders from their BTreeSets
+2. Mutates quantities
+3. Re-inserts if quantity > 0
+
+```rust main.rs:153-178
+let mut bid_order = self.bid.pop_last().unwrap();
+let mut ask_order = self.ask.pop_first().unwrap();
+
+let qty_matched = std::cmp::min(bid_order.quantity, ask_order.quantity);
+
+bid_order.quantity -= qty_matched;
+ask_order.quantity -= qty_matched;
+
+if bid_order.quantity > 0 {
+    self.bid.insert(bid_order);
+} else if ask_order.quantity > 0 {
+    self.ask.insert(ask_order);
+}
+```
+
+<Note>
+  This is necessary because BTreeSet only provides immutable references to elements (to maintain ordering invariants).
+</Note>
+
+### Price Validation
+
+Orders must have positive prices:
+
+```rust main.rs:33
+assert!(price > Decimal::ZERO, "Price must be positive");
+```
+
+This prevents:
+- Zero or negative prices
+- Invalid market data
+- Edge cases in matching logic
+
+## Extensibility
+
+The current design can be extended with:
+
+<AccordionGroup>
+  <Accordion title="Order Cancellation">
+    Add a `cancel_order(id: OrderIdentifier)` method that removes orders from the BTreeSet. Would require indexing by order ID for O(log n) cancellation.
+  </Accordion>
+  
+  <Accordion title="Order Modification">
+    Implement `modify_order(id, new_price, new_quantity)` by canceling and re-inserting with a new timestamp or losing time priority.
+  </Accordion>
+  
+  <Accordion title="Market Orders">
+    Add order types beyond limit orders. Market orders would match at any price until filled.
+  </Accordion>
+  
+  <Accordion title="Order Book Snapshots">
+    Implement methods to retrieve current bid/ask levels for market data distribution.
+  </Accordion>
+  
+  <Accordion title="Multiple Instruments">
+    Wrap MatchingEngine in a `HashMap<Symbol, MatchingEngine>` to support multiple trading pairs.
+  </Accordion>
+</AccordionGroup>
+
+## Summary
+
+The architecture prioritizes:
+
+1. **Simplicity**: Easy to understand and modify
+2. **Correctness**: Type-safe with comprehensive tests
+3. **Performance**: O(log n) operations for all critical paths
+4. **Extensibility**: Clean design for future enhancements
+
+<Check>
+  This design is production-ready for low to medium frequency trading applications and serves as an excellent foundation for more sophisticated systems.
+</Check>

@@ -1,0 +1,367 @@
+---
+title: "Async Implementation"
+description: "Deep dive into the Tokio-based async server implementation"
+---
+
+## Overview
+
+The async implementation (server.rs:1) uses Tokio to handle multiple concurrent clients efficiently. This approach leverages Rust's async/await syntax and Tokio's runtime to manage I/O operations without blocking.
+
+## Main Entry Point
+
+```rust src/server.rs:62
+#[tokio::main]
+async fn main() {
+    let addr = "127.0.0.1:8888";
+    Server::start_server(addr).await;
+}
+```
+
+<Note>
+  The `#[tokio::main]` macro sets up the Tokio runtime and converts the main function into an async context.
+</Note>
+
+## Server Initialization
+
+The server creates two types of channels for inter-task communication:
+
+```rust src/server.rs:16
+async fn start_server(addr: &str) {
+    // Channel for clients to send orders to chat
+    let (client_msg_producer, client_msg_receiver) = mpsc::channel(256);
+    
+    // Channel for chat to broadcast to all clients
+    let (chat_msg_producer, _chat_msg_receiver) = broadcast::channel(256);
+
+    let mut chat = Chat::new(client_msg_receiver, chat_msg_producer.clone());
+
+    // Spawn chat task in background
+    let _chat_task = tokio::spawn(async move {
+        chat.run().await;
+    });
+
+    // ... continue with TCP listener
+}
+```
+
+### Channel Types
+
+<Tabs>
+  <Tab title="mpsc::channel">
+    **Multi-Producer, Single-Consumer**
+    
+    - Multiple clients can send orders
+    - One chat task receives all orders
+    - Capacity: 256 messages
+    - Used for: Client → Chat communication
+  </Tab>
+  
+  <Tab title="broadcast::channel">
+    **Broadcast Channel**
+    
+    - One chat task sends trades
+    - Multiple clients receive broadcasts
+    - Capacity: 256 messages
+    - Used for: Chat → Clients communication
+  </Tab>
+</Tabs>
+
+## TCP Listener Loop
+
+```rust src/server.rs:28
+// Listen for clients
+let listener = TcpListener::bind(addr)
+    .await
+    .expect("Couldn't establish connection to socket");
+
+println!("listening on port {}", listener.local_addr().unwrap().port());
+
+let mut user_id = thread_rng().gen_range(1000..5000);
+
+loop {
+    let (socket, _) = listener
+        .accept()
+        .await
+        .expect("Couldn't accept connection.");
+
+    let client_producer = client_msg_producer.clone();
+    let chat_receiver = chat_msg_producer.subscribe();
+
+    // Get and increment client id
+    let client_user_id = user_id;
+    user_id += 1;
+
+    // Spawn client handler task
+    tokio::spawn(async move {
+        ClientConnection::new(socket, client_producer, chat_receiver, client_user_id)
+            .listen()
+            .await
+    });
+}
+```
+
+<Steps>
+  <Step title="Accept Connection">
+    `.accept().await` asynchronously waits for a client connection
+  </Step>
+  
+  <Step title="Clone Channels">
+    Clone the mpsc sender and subscribe to broadcast channel for this client
+  </Step>
+  
+  <Step title="Assign ID">
+    Generate unique client ID (starts random, then increments)
+  </Step>
+  
+  <Step title="Spawn Task">
+    `tokio::spawn` creates a new task to handle this client independently
+  </Step>
+</Steps>
+
+## Client Handler
+
+The `ClientConnection::listen()` method (client.rs:61) is the core of client handling:
+
+```rust src/client.rs:61
+pub async fn listen(&mut self) -> Result<(), io::Error> {
+    println!(
+        "connected {} {}",
+        self.socket.local_addr().unwrap().ip(),
+        self.socket.local_addr().unwrap().port()
+    );
+
+    // Split socket into read and write halves
+    let (reader, mut writer) = self.socket.split();
+    let mut buf_reader = BufReader::new(reader);
+
+    // Send login message
+    Self::send_message(&mut writer, OutgoingMessage::Login(self.client_id)).await?;
+
+    loop {
+        tokio::select! {
+            // Receive broadcasts from chat
+            result = self.consumer.recv() => {
+                let msg = result.unwrap();
+                Self::send_message(&mut writer, msg.into()).await?;
+            }
+
+            // Read messages from client
+            result = Self::drain_client_msg(&mut buf_reader) => {
+                match result {
+                    Ok(Some(msg)) => {
+                        // Send ACK to client
+                        Self::send_message(&mut writer, OutgoingMessage::Ack(msg.produce().clone())).await?;
+                        
+                        // Forward to chatroom
+                        self.chatroom.send(msg.into()).await.expect("Couldn't send message");
+                    }
+                    Ok(None) => (), // No message
+                    Err(e) if e.kind() == io::ErrorKind::Other => {
+                        // Send error to client
+                        Self::send_message(&mut writer, OutgoingMessage::Error(e.to_string())).await?;
+                    }
+                    Err(e) => {
+                        // Client disconnected
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+```
+
+### tokio::select! Macro
+
+The `tokio::select!` macro is crucial for handling concurrent events:
+
+```rust
+tokio::select! {
+    result = operation1() => { /* handle result1 */ }
+    result = operation2() => { /* handle result2 */ }
+}
+```
+
+<Note>
+  `tokio::select!` waits for **any** of the branches to complete, then executes that branch's handler. This allows the client to:
+  - Receive broadcasts from the chat while waiting for client input
+  - Read client messages while waiting for broadcasts
+  - Not block on either operation
+</Note>
+
+## Reading Client Messages
+
+```rust src/client.rs:31
+async fn drain_client_msg<R: AsyncBufReadExt + Unpin>(
+    reader: &mut R,
+) -> Result<Option<ServerAction>, io::Error> {
+    // Read one line at a time
+    if let Some(line) = reader.lines().next_line().await? {
+        if !line.trim().is_empty() {
+            let msg = line
+                .parse::<ServerAction>()
+                .map(|e| Some(e))
+                .map_err(|e| io::Error::other(e));
+            return msg;
+        }
+    }
+    Ok(None)
+}
+```
+
+<Steps>
+  <Step title="Async Read">
+    `next_line().await` asynchronously reads one line from the TCP stream
+  </Step>
+  
+  <Step title="Parse Message">
+    Convert string to `ServerAction` using `FromStr` trait (types.rs:77)
+  </Step>
+  
+  <Step title="Error Handling">
+    Parse errors are converted to `io::Error::other()` for propagation
+  </Step>
+</Steps>
+
+## Sending Messages to Clients
+
+```rust src/client.rs:47
+async fn send_message<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    msg: OutgoingMessage,
+) -> Result<(), io::Error> {
+    let msg_str = msg.to_string();
+    writer.write_all(msg_str.as_bytes()).await?;
+    Ok(())
+}
+```
+
+Messages are formatted using the `ToString` trait implementation (types.rs:39):
+
+```rust src/types.rs:39
+impl ToString for OutgoingMessage {
+    fn to_string(&self) -> String {
+        match self {
+            OutgoingMessage::Login(client_id) => format!("LOGIN:{client_id:?}\n"),
+            OutgoingMessage::Ack(good) => format!("ACK:{good:?}\n"),
+            OutgoingMessage::Trade(good) => format!("TRADE:{good:?}\n"),
+            OutgoingMessage::Error(msg) => format!("ERROR:{msg}\n"),
+        }
+    }
+}
+```
+
+## Chat Task
+
+The chat task runs independently, processing orders and managing the order book:
+
+```rust src/chat.rs:70
+pub async fn run(&mut self) {
+    loop {
+        if let Some(action) = self.receiver.recv().await {
+            self.handle_action(action);
+        }
+    }
+}
+```
+
+### Order Matching
+
+```rust src/chat.rs:27
+fn handle_action(&mut self, action: ServerAction) {
+    match action {
+        ServerAction::Buy(good) => {
+            let order_book = self
+                .order_books
+                .entry(good.clone())
+                .or_insert(VecDeque::new());
+
+            match order_book.front() {
+                Some(Side::Buy) | None => {
+                    // No matching sell order, add to book
+                    order_book.push_back(Side::Buy);
+                }
+                Some(Side::Sell) => {
+                    // Match found!
+                    order_book.pop_front();
+                    
+                    // Broadcast trade to all clients
+                    self.broadcaster.send(OutgoingMessage::Trade(good)).unwrap();
+                }
+            }
+        }
+        ServerAction::Sell(good) => {
+            // Mirror logic for sell orders
+            let order_book = self
+                .order_books
+                .entry(good.clone())
+                .or_insert(VecDeque::new());
+
+            match order_book.front() {
+                Some(Side::Sell) | None => {
+                    order_book.push_back(Side::Sell);
+                }
+                Some(Side::Buy) => {
+                    order_book.pop_front();
+                    self.broadcaster.send(OutgoingMessage::Trade(good)).unwrap();
+                }
+            }
+        }
+    }
+}
+```
+
+<Note>
+  The order book uses a simple FIFO (First-In-First-Out) matching algorithm. The first opposite order in the queue gets matched.
+</Note>
+
+## Dependencies
+
+```toml Cargo.toml
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+rand = "0.8.5"
+serde = { version = "*", features = ["derive"]}
+serde_json = "*"
+futures = "*"
+```
+
+## Key Async Concepts
+
+<CardGroup cols={2}>
+  <Card title="async/await" icon="hourglass">
+    Functions marked `async` return futures that can be `.await`ed
+  </Card>
+  
+  <Card title="tokio::spawn" icon="circle-plus">
+    Creates independent tasks that run concurrently
+  </Card>
+  
+  <Card title="tokio::select!" icon="code-branch">
+    Waits on multiple async operations simultaneously
+  </Card>
+  
+  <Card title="Channel Communication" icon="arrows-left-right">
+    Message passing for safe concurrent communication
+  </Card>
+</CardGroup>
+
+## Advantages of Async
+
+1. **Efficiency**: Handles thousands of clients without thread-per-client overhead
+2. **Responsiveness**: No blocking on slow clients
+3. **Resource Usage**: Lower memory footprint than thread-based approach
+4. **Scalability**: Can handle more concurrent connections
+5. **Composability**: Easy to combine async operations with `select!` and `join!`
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Sync Implementation" icon="clock" href="/chatroom/sync-implementation">
+    Compare with single-threaded approach
+  </Card>
+  <Card title="Usage Guide" icon="terminal" href="/chatroom/usage">
+    Run and test the server
+  </Card>
+</CardGroup>

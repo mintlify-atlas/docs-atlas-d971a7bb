@@ -1,0 +1,148 @@
+---
+title: "Order Book Engine Overview"
+description: "A high-performance order matching engine built with Rust and BTreeSet"
+---
+
+## Introduction
+
+The Order Book Engine is a simple yet efficient order matching system implemented in Rust. It demonstrates core concepts of financial exchange systems including order management, price-time priority matching, and trade execution.
+
+## Key Features
+
+<CardGroup cols={2}>
+  <Card title="O(log n) Performance" icon="gauge-high">
+    Efficient order insertion and matching using BTreeSet data structures
+  </Card>
+  
+  <Card title="Price-Time Priority" icon="clock">
+    Orders matched first by best price, then by time of submission
+  </Card>
+  
+  <Card title="Partial Fills" icon="chart-line">
+    Supports partial order execution with remaining quantity tracking
+  </Card>
+  
+  <Card title="Type Safety" icon="shield">
+    Leverages Rust's type system with Decimal precision for prices
+  </Card>
+</CardGroup>
+
+## Core Components
+
+The engine consists of three primary data structures:
+
+### Order
+
+Represents a buy or sell order in the system:
+
+```rust main.rs:15-23
+struct Order {
+    /// Assume id is incremental
+    id: OrderIdentifier,
+    price: Price,
+    quantity: Quantity,
+    side: Side,
+}
+```
+
+Each order has:
+- **id**: Unique identifier (auto-incremented)
+- **price**: Decimal price with arbitrary precision
+- **quantity**: Number of units to buy/sell
+- **side**: Buy or Sell
+
+### MatchingEngine
+
+The core engine that maintains order books:
+
+```rust main.rs:108-111
+struct MatchingEngine {
+    bid: BTreeSet<Order>,
+    ask: BTreeSet<Order>,
+}
+```
+
+- **bid**: BTreeSet of buy orders (sorted by price descending, then time)
+- **ask**: BTreeSet of sell orders (sorted by price ascending, then time)
+
+### Trade
+
+Represents a successful match between orders:
+
+```rust main.rs:100-106
+struct Trade {
+    price: Price,
+    quantity: Quantity,
+    party_order_id: OrderIdentifier,
+    counterparty_order_id: OrderIdentifier,
+}
+```
+
+## How It Works
+
+<Steps>
+  <Step title="Order Submission">
+    An order is submitted with price, quantity, and side (buy/sell)
+  </Step>
+  
+  <Step title="Order Insertion">
+    The order is inserted into the appropriate BTreeSet (bid or ask)
+  </Step>
+  
+  <Step title="Matching Attempt">
+    The engine checks if the best bid price ≥ best ask price
+  </Step>
+  
+  <Step title="Trade Execution">
+    If matched, a trade is created and quantities are updated
+  </Step>
+  
+  <Step title="Continuation">
+    The process repeats until no more matches are possible
+  </Step>
+</Steps>
+
+## Performance Characteristics
+
+The engine achieves **O(log n)** performance for each order submission through:
+
+- **Insert**: O(log n) to add an order to BTreeSet
+- **Pop**: O(log n) to retrieve and remove best price
+- **Match**: O(m log n) where m is the number of matches
+
+<Note>
+  While more performant implementations exist (like vector-based price level arrays used by Nasdaq), this design prioritizes **simplicity and maintainability** while still delivering excellent performance.
+</Note>
+
+## Use Cases
+
+This implementation is ideal for:
+
+- Learning order matching algorithms
+- Building prototypes of trading systems
+- Understanding market microstructure
+- Demonstrating Rust's performance and safety features
+
+<Warning>
+  This is a simplified implementation for educational purposes. Production trading systems require additional features like order cancellation, modification, different order types (limit, market, stop), and more sophisticated risk controls.
+</Warning>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Architecture" href="/order-book/architecture">
+    Learn about design decisions and data structures
+  </Card>
+  
+  <Card title="Matching Algorithm" href="/order-book/matching-algorithm">
+    Deep dive into the price-time priority algorithm
+  </Card>
+  
+  <Card title="Usage Guide" href="/order-book/usage">
+    Run the engine and submit orders
+  </Card>
+  
+  <Card title="Testing" href="/order-book/testing">
+    Explore the comprehensive test suite
+  </Card>
+</CardGroup>

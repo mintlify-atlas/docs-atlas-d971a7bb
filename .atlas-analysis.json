@@ -1,0 +1,65 @@
+{
+  "projectType": "general",
+  "projectName": "Rust Examples",
+  "projectDescription": "A collection of Rust code examples demonstrating async programming, matching engines, and database integration",
+  "theme": "mint",
+  "primaryColor": "#CE422B",
+  "lightColor": "#F74C00",
+  "darkColor": "#A33116",
+  "navigation": {
+    "groups": [
+      {
+        "group": "Getting Started",
+        "pages": [
+          "introduction",
+          "prerequisites"
+        ]
+      },
+      {
+        "group": "Chatroom Server",
+        "pages": [
+          "chatroom/overview",
+          "chatroom/architecture",
+          "chatroom/async-implementation",
+          "chatroom/sync-implementation",
+          "chatroom/usage"
+        ]
+      },
+      {
+        "group": "Order Book Engine",
+        "pages": [
+          "order-book/overview",
+          "order-book/architecture",
+          "order-book/matching-algorithm",
+          "order-book/usage",
+          "order-book/testing"
+        ]
+      },
+      {
+        "group": "ParadeDB Search",
+        "pages": [
+          "paradedb/overview",
+          "paradedb/setup",
+          "paradedb/architecture",
+          "paradedb/usage"
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Async chatroom server with Tokio",
+    "Order matching engine with BTreeSet",
+    "Full-text search with ParadeDB",
+    "Multi-threaded chat implementation",
+    "Price-time priority order matching",
+    "PostgreSQL integration examples"
+  ],
+  "publicApiSurface": [
+    "Chat::new() - Create new chat instance",
+    "ClientConnection::listen() - Listen for client messages",
+    "MatchingEngine::submit_order() - Submit trading order",
+    "Order::new() - Create new order",
+    "DbConnection::search_articles() - Search articles by query",
+    "DbConnection::insert_article() - Insert article into database"
+  ]
+}
